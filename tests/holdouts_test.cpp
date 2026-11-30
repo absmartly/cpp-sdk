@@ -1623,6 +1623,26 @@ TEST_CASE("Holdouts H1: a refresh that only drops a duplicate holdout id keeps t
     REQUIRE(context.pending() == 2);
 }
 
+TEST_CASE("Holdouts: a variable read with no winner still logs the visited candidate's holdout",
+          "[holdouts][variables][logger]") {
+    // Not held out, but outside a strict audience: the unit is in no candidate, so the default
+    // is returned and only the holdout, which was evaluated, is published and logged (java-sdk).
+    auto experiment = with_variables(covered_by(new_experiment(1, "exp_strict_mismatch"), {11}), "color");
+    experiment.audience = AGE_AUDIENCE;
+    experiment.audienceStrict = true;
+    auto logger = std::make_shared<ExposureLog>();
+    Context context(config_with(UID_NOT_HELD_OUT),
+                    data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)}, {experiment}), logger);
+    context.set_attribute("age", 5);
+
+    REQUIRE(context.peek_variable_value("color", "default") == "default");
+    REQUIRE(context.pending() == 0);
+    REQUIRE(context.variable_value("color", "default") == "default");
+    REQUIRE(logger->exposures.size() == 1);
+    REQUIRE(logger->exposures[0]["id"] == 11);
+    require_published(context, {holdout_exposure(11, "holdout_a", 1)}, {{UNIT_TYPE, UID_NOT_HELD_OUT}});
+}
+
 TEST_CASE("Holdouts: the first suppressed candidate decides a variable's fallback", "[holdouts][variables]") {
     // javascript-sdk keeps the first suppressed candidate even if its control lacks the key.
     auto first = with_variables(covered_by(new_experiment(1, "exp_first"), {11}), "color");
