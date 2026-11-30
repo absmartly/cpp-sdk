@@ -717,8 +717,10 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
             // A suppressed assignment is forced to variant 0 and a matching rule wins over a
             // custom assignment, so a custom mismatch is not staleness for either; treating it
             // as stale rebuilt the assignment (and re-queued its exposure) on every call.
+            // Coverage changes only with the data: an assignment already validated against this
+            // data load (rule_data_seq) skips the holdout comparison.
             if (experiment_matches(*experiment->data, existing) &&
-                (experiment->holdouts.empty() ? !existing.holdouts : holdouts_match(*experiment, existing)) &&
+                (existing.rule_data_seq == data_seq_ || holdouts_match(*experiment, existing)) &&
                 rule_matches(*experiment, existing) &&
                 audience_matches(*experiment->data, existing)) {
                 // Both checks ran against the current attributes; advance the sequence
