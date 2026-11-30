@@ -1715,6 +1715,28 @@ TEST_CASE("Holdouts: an uncovered experiment resolves without holdout bookkeepin
     REQUIRE(extra_cost(data_of({holdout}, {covered_by(plain, {11}), warm_up})) > 2);
 }
 
+TEST_CASE("Holdouts: an uncovered variable read exposes without an event batch, as in 1.0.1",
+          "[holdouts][cost][variables]") {
+    // The first exposing variable read of an uncovered experiment costs what its first treatment()
+    // costs, on top of a cached read of the same value.
+    struct CountingLogger : ContextEventLogger {
+        void handle_event(Context&, const std::string&, const json&) override {}
+    };
+    Context context(config_with(UID),
+                    data_of({}, {with_variables(new_experiment(1, "exp_a"), "key_a"),
+                                 with_variables(new_experiment(2, "exp_b"), "key_b"), new_experiment(3, "warm_up")}),
+                    std::make_shared<CountingLogger>());
+    context.treatment("warm_up"); // hashes the unit and creates its assigner
+    const std::string key = "key_a";
+    const std::string name = "exp_b";
+    const json fallback = "default";
+    const long first_read = allocations_of([&] { context.variable_value(key, fallback); });
+    const long cached_read = allocations_of([&] { context.variable_value(key, fallback); });
+    const long first_treatment = allocations_of([&] { context.treatment(name); });
+    REQUIRE(context.pending() == 3);
+    REQUIRE(first_read - cached_read == first_treatment);
+}
+
 TEST_CASE("Holdouts: an out-of-range or non-integral iteration keeps its default; seeds read as JS ToInt32",
           "[holdouts][json]") {
     const auto holdout = json::parse(R"({"id": 11, "iteration": 1e20, "seedHi": 1e20, "seedLo": 4294967297,
@@ -2170,6 +2192,23 @@ TEST_CASE("Holdouts: removing coverage restores the normal assignment with a fre
     require_published(context, {own_exposure(1, "exp_coverage_change", NORMAL_VARIANT),
                                 holdout_exposure(11, "holdout_a", 0),
                                 own_exposure(1, "exp_coverage_change", NORMAL_VARIANT)});
+}
+
+TEST_CASE("Holdouts: a refresh that adds a holdout to the coverage re-resolves the assignment",
+          "[holdouts][refresh]") {
+    // javascript-sdk holdoutSetMatches: a grown holdout set is a new decision. Holdout 12 holds
+    // the unit out, so the experiment turns control and only the new holdout is exposed.
+    const auto not_holding_out = new_holdout(11, "holdout_b", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO);
+    const auto holding_out = new_holdout(12, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    const auto experiment = new_experiment(1, "exp_coverage_grows");
+    Context context(config_with(UID), data_of({not_holding_out, holding_out}, {covered_by(experiment, {11})}));
+
+    REQUIRE(context.treatment("exp_coverage_grows") == NORMAL_VARIANT);
+    context.refresh(data_of({not_holding_out, holding_out}, {covered_by(experiment, {11, 12})}));
+    REQUIRE(context.treatment("exp_coverage_grows") == 0);
+    REQUIRE(context.treatment("exp_coverage_grows") == 0);
+    require_published(context, {own_exposure(1, "exp_coverage_grows", NORMAL_VARIANT),
+                                holdout_exposure(11, "holdout_b", 1), holdout_exposure(12, "holdout_a", 0)});
 }
 
 TEST_CASE("Holdouts: a logger that refreshes with the context's own data during variable_value keeps it",

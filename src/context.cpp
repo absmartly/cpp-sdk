@@ -1085,7 +1085,7 @@ void Context::build_index() {
     index_ = std::move(index);
     index_variables_ = std::move(index_variables);
     ++data_seq_;
-    // Reported once the index is installed: a logger may refresh from the error event.
+    // Reported once the index is installed, so a logger reading the context sees the new data.
     for (const auto& error : errors) {
         emit_event("error", error);
     }
