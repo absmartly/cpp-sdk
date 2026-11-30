@@ -693,7 +693,6 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
     bool has_custom = cassignments_.count(experiment_name) > 0;
     bool has_override = overrides_.count(experiment_name) > 0;
     if (experiment == nullptr) {
-        ++index_lookups_;
         auto exp_it = index_.find(experiment_name);
         experiment = (exp_it != index_.end()) ? &exp_it->second : nullptr;
     }
@@ -717,7 +716,7 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
             // custom assignment, so a custom mismatch is not staleness for either; treating it
             // as stale rebuilt the assignment (and re-queued its exposure) on every call.
             if (experiment_matches(*experiment->data, existing) &&
-                holdouts_match(*experiment, existing) &&
+                (experiment->holdouts.empty() ? !existing.holdouts : holdouts_match(*experiment, existing)) &&
                 rule_matches(*experiment, existing) &&
                 audience_matches(*experiment->data, existing)) {
                 // Both checks ran against the current attributes; advance the sequence
@@ -945,7 +944,10 @@ std::shared_ptr<HoldoutAssignment> Context::get_holdout_assignment(const Holdout
 
 bool Context::holdouts_match(const ExperimentIndex& experiment, const Assignment& assignment) {
     // (id, iteration) only: a seed, split or name edit must not force a second exposure.
-    const size_t pinned = assignment.holdouts ? assignment.holdouts->size() : 0;
+    if (!assignment.holdouts) {
+        return experiment.holdouts.empty();
+    }
+    const size_t pinned = assignment.holdouts->size();
     if (experiment.holdouts.size() != pinned) {
         return false;
     }

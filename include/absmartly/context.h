@@ -9,7 +9,6 @@
 #include <absmartly/variant_assigner.h>
 #include <absmartly/hashing.h>
 #include <nlohmann/json.hpp>
-#include <cstdint>
 #include <map>
 #include <set>
 #include <vector>
@@ -241,8 +240,6 @@ private:
     // Kept across refreshes so a holdout exposure fires once per (id, unit type) and iteration.
     std::map<std::pair<int, std::string>, std::shared_ptr<HoldoutAssignment>> holdout_assignments_;
 
-    // Name lookups in get_or_create_assignment(); variable reads reuse their indexed entry.
-    std::uint64_t index_lookups_ = 0;
 };
 
 } // namespace absmartly
