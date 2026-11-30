@@ -18,6 +18,7 @@ add_executable(absmartly_tests
   assignment_rules_test.cpp
   holdouts_test.cpp
   http_integration_test.cpp
+  shared_variable_key_test.cpp
 )
 
 target_link_libraries(absmartly_tests PRIVATE absmartly-sdk Catch2::Catch2WithMain)

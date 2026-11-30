@@ -293,8 +293,7 @@ int Context::treatment(const std::string& experiment_name) {
     check_ready(true);
 
     auto& assignment = get_or_create_assignment(experiment_name);
-    // Read before the exposure: its logger may refresh and re-resolve this assignment, and
-    // JS returns the decision it exposed.
+    // Read before the exposure logger runs: it may refresh or override, replacing this entry.
     const int variant = assignment.variant;
 
     if (!assignment.exposed) {
@@ -312,111 +311,84 @@ int Context::peek(const std::string& experiment_name) {
     return assignment.variant;
 }
 
+// The candidates for a key are the experiments whose variants define it, by id ascending. The
+// first one the unit is in (assigned, overridden or rule-assigned) wins, and only it is exposed:
+// a candidate that was checked but lost was never seen by the user. If the winner's variant does
+// not define the key the caller default applies; later candidates are not tried, or the arm the
+// unit got would decide which experiment it is counted in. With no winner, the first held-out
+// candidate supplies its control value. Each candidate visited queues its holdouts' exposures
+// into holdout_events (null for peek). Matches the Java SDK's Context.getVariableAssignment.
+std::pair<const std::string*, Assignment*> Context::variable_assignment(const std::string& key,
+                                                                        std::vector<nlohmann::json>* holdout_events) {
+    auto var_it = index_variables_.find(key);
+    if (var_it == index_variables_.end()) {
+        return {nullptr, nullptr};
+    }
+
+    std::pair<const std::string*, Assignment*> suppressed_fallback{nullptr, nullptr};
+    for (const auto* experiment_index : var_it->second) {
+        const std::string& experiment_name = experiment_index->data->name;
+        auto& assignment = get_or_create_assignment(experiment_name, experiment_index);
+        if (holdout_events != nullptr && assignment.holdouts) {
+            enqueue_holdout_exposures(*assignment.holdouts, *holdout_events);
+        }
+        if (assignment.assigned || assignment.overridden || assignment.rule_override) {
+            return {&experiment_name, &assignment};
+        }
+        if (assignment.suppressed && suppressed_fallback.second == nullptr) {
+            suppressed_fallback = {&experiment_name, &assignment};
+        }
+    }
+
+    return suppressed_fallback;
+}
+
 nlohmann::json Context::variable_value(const std::string& key, const nlohmann::json& default_value) {
     check_ready(true);
 
-    auto var_it = index_variables_.find(key);
-    if (var_it == index_variables_.end()) {
+    // No event logger runs until every exposure of this read is queued, so a logger that
+    // refreshes or finalizes cannot change the walk or leave part of the read unpublished.
+    std::vector<nlohmann::json> events;
+    auto [experiment_name, assignment] = variable_assignment(key, &events);
+    if (assignment == nullptr) {
+        for (const auto& event : events) {
+            emit_event("exposure", event);
+        }
         return default_value;
     }
 
-    // A held-out unit reads the control value, not the caller's default, when nothing
-    // else wins. The first suppressed candidate is kept even if it lacks the key, so a
-    // later one cannot win (javascript-sdk _resolveVariableValue).
-    bool has_suppressed_fallback = false;
-    std::optional<nlohmann::json> suppressed_fallback;
+    auto value_it = assignment->variables.find(key);
+    nlohmann::json value = value_it != assignment->variables.end() ? value_it->second : default_value;
 
-    // An exposure runs the event logger, which may refresh the context. The data and index
-    // a refresh replaces are kept until the outermost walk ends, so the walk goes on over the
-    // candidate list it started with, resolved against the live data, as in JS.
-    WalkGuard walk(*this);
-    const auto& candidates = var_it->second;
-    const int generation = data_seq_;
-
-    for (const auto* candidate : candidates) {
-        const std::string& name = candidate->data->name;
-        // Reuse the indexed candidate only while it is live. An exposure logger may
-        // refresh between candidates, in which case resolve the old name in the new index.
-        auto& assignment = generation == data_seq_
-            ? get_or_create_assignment(name, candidate)
-            : get_or_create_assignment(name);
-        if (!assignment.has_variables) {
-            continue;
-        }
-
-        const auto value_it = assignment.variables.find(key);
-        const bool wins = (assignment.assigned || assignment.overridden || assignment.rule_override) &&
-                          value_it != assignment.variables.end();
-        if (!wins && assignment.suppressed && !assignment.overridden && !assignment.rule_override &&
-            !has_suppressed_fallback) {
-            has_suppressed_fallback = true;
-            if (value_it != assignment.variables.end()) {
-                suppressed_fallback = value_it->second;
+    if (!assignment->exposed) {
+        assignment->exposed = true;
+        // A held-out winner publishes no exposure of its own; its holdouts were queued above.
+        if (!assignment->suppressed || assignment->overridden || assignment->rule_override) {
+            if (events.empty()) {
+                // No holdout exposures: no batch, as in 1.0.1.
+                queue_exposure(*experiment_name, *assignment);
+                return value;
             }
-        }
-
-        if (!assignment.exposed) {
-            // The decision is taken before the exposure: its logger may re-resolve this
-            // assignment, and JS returns the value it exposed.
-            std::optional<nlohmann::json> value;
-            if (wins) {
-                value = value_it->second;
-            }
-            walk.start();
-            assignment.exposed = true;
-            trigger_exposures(name, assignment);
-            if (value.has_value()) {
-                return std::move(*value);
-            }
-        } else if (wins) {
-            return value_it->second;
+            events.push_back(enqueue_exposure(*experiment_name, *assignment));
         }
     }
 
-    if (suppressed_fallback.has_value()) {
-        return *suppressed_fallback;
+    for (const auto& event : events) {
+        emit_event("exposure", event);
     }
-
-    return default_value;
+    return value;
 }
 
 nlohmann::json Context::peek_variable_value(const std::string& key, const nlohmann::json& default_value) {
     check_ready(true);
 
-    auto var_it = index_variables_.find(key);
-    if (var_it == index_variables_.end()) {
+    const auto* assignment = variable_assignment(key, nullptr).second;
+    if (assignment == nullptr) {
         return default_value;
     }
 
-    const std::map<std::string, nlohmann::json>* suppressed_fallback = nullptr;
-
-    for (const auto* experiment_index : var_it->second) {
-        const std::string& experiment_name = experiment_index->data->name;
-        auto& assignment = get_or_create_assignment(experiment_name, experiment_index);
-
-        if (assignment.has_variables) {
-            if (assignment.assigned || assignment.overridden || assignment.rule_override) {
-                auto value_it = assignment.variables.find(key);
-                if (value_it != assignment.variables.end()) {
-                    return value_it->second;
-                }
-            }
-
-            if (assignment.suppressed && !assignment.overridden && !assignment.rule_override &&
-                suppressed_fallback == nullptr) {
-                suppressed_fallback = &assignment.variables;
-            }
-        }
-    }
-
-    if (suppressed_fallback != nullptr) {
-        auto it = suppressed_fallback->find(key);
-        if (it != suppressed_fallback->end()) {
-            return it->second;
-        }
-    }
-
-    return default_value;
+    auto value_it = assignment->variables.find(key);
+    return value_it != assignment->variables.end() ? value_it->second : default_value;
 }
 
 std::map<std::string, std::vector<std::string>> Context::variable_keys() {
@@ -654,14 +626,6 @@ void Context::refresh() {
     refresh(new_data);
 }
 
-void Context::end_walk() {
-    walk_generations_.pop_back();
-    retired_.remove_if([this](const RetiredData& retired) {
-        return std::find(walk_generations_.begin(), walk_generations_.end(), retired.generation) ==
-               walk_generations_.end();
-    });
-}
-
 void Context::refresh(const ContextData& new_data) {
     check_ready(true);
 
@@ -672,6 +636,16 @@ void Context::refresh(const ContextData& new_data) {
     // Cached assignments are kept (sticky): get_or_create_assignment() decides
     // per experiment whether a cached one is still valid against the new data.
     // An override stays valid while its variant is unchanged, as in JS.
+    // An override cached while its experiment was not loaded holds no experiment data, so when
+    // the experiment arrives it is dropped and the next read binds it to that data. One already
+    // bound to the same experiment data is kept, so it is not exposed again.
+    std::vector<std::string> unloaded_overrides;
+    for (const auto& [name, assignment] : assignments_) {
+        if (assignment.overridden && index_.count(name) == 0) {
+            unloaded_overrides.push_back(name);
+        }
+    }
+
     // The payload is copied and indexed before anything is installed, so a failure (bad_alloc)
     // leaves the installed data and its index untouched. new_data may be data() itself.
     ContextData installed = new_data;
@@ -679,20 +653,26 @@ void Context::refresh(const ContextData& new_data) {
     std::map<std::string, std::vector<const ExperimentIndex*>> index_variables;
     std::vector<nlohmann::json> errors;
     index_data(installed, index, index_variables, errors);
-    if (std::find(walk_generations_.begin(), walk_generations_.end(), data_seq_) != walk_generations_.end()) {
-        // A variable_value() walk iterates the current index; keep it until that walk ends.
-        // The node is allocated before anything moves into it.
-        auto& retired = retired_.emplace_back();
-        retired.generation = data_seq_;
-        retired.data = std::move(data_);
-        retired.index = std::move(index_);
-        retired.index_variables = std::move(index_variables_);
-    }
     // Moving keeps the element addresses the new index points to.
     data_ = std::move(installed);
     index_ = std::move(index);
     index_variables_ = std::move(index_variables);
     ++data_seq_;
+
+    for (const auto& name : unloaded_overrides) {
+        auto exp_it = index_.find(name);
+        if (exp_it == index_.end()) {
+            continue;
+        }
+        const auto& existing = assignments_[name];
+        const auto& exp_data = *exp_it->second.data;
+        bool variant_has_variables = existing.variant >= 0 &&
+            static_cast<size_t>(existing.variant) < exp_it->second.variables.size();
+        if (existing.id != exp_data.id || existing.unit_type != exp_data.unitType ||
+            existing.iteration != exp_data.iteration || existing.has_variables != variant_has_variables) {
+            assignments_.erase(name);
+        }
+    }
     hashes_.clear();
     assigners_.clear();
 
@@ -905,9 +885,17 @@ void Context::trigger_exposures(const std::string& experiment_name, const Assign
         events.push_back(enqueue_exposure(experiment_name, assignment));
     }
 
-    // The pins from the decision, not a live re-resolution, so a refresh between the
-    // decision and here cannot publish a holdout exposure from another iteration.
-    for (const auto& pin : *holdouts) {
+    enqueue_holdout_exposures(*holdouts, events);
+
+    for (const auto& event : events) {
+        emit_event("exposure", event);
+    }
+}
+
+// The pins from the decision, not a live re-resolution, so a refresh between the decision and
+// here cannot publish a holdout exposure from another iteration.
+void Context::enqueue_holdout_exposures(const std::vector<HoldoutPin>& holdouts, std::vector<nlohmann::json>& events) {
+    for (const auto& pin : holdouts) {
         if (pin.assignment && !pin.assignment->exposed) {
             pin.assignment->exposed = true;
             Assignment exposed;
@@ -918,10 +906,6 @@ void Context::trigger_exposures(const std::string& experiment_name, const Assign
             exposed.eligible = true;
             events.push_back(enqueue_exposure(pin.name, exposed));
         }
-    }
-
-    for (const auto& event : events) {
-        emit_event("exposure", event);
     }
 }
 

@@ -327,6 +327,10 @@ nlohmann::json show_banner = context.variable_value("show_banner", false);
 nlohmann::json banner_height = context.variable_value("banner_height", 200);
 ```
 
+#### Shared variable keys
+
+When several experiments define the same variable key, the experiments whose variants define it are checked in ascending experiment id order. The first one the user is in (assigned, overridden or rule-assigned) wins, and only that experiment is exposed. A user who is assigned but outside the traffic split still counts: they get the experiment's control (variant 0) value and are exposed to it. If the winner's assigned variant does not define the key, `variable_value()` and `peek_variable_value()` return your default rather than trying a later experiment. If the user is in none of them, both return your default and no exposure is recorded.
+
 ### Peek at Treatment Variants
 
 Although generally not recommended, it is sometimes necessary to peek at a treatment or variable without triggering an exposure. The A/B Smartly SDK provides `peek()` and `peek_variable_value()` methods for that.
@@ -450,13 +454,15 @@ in the Web Console and arrive with the context data
   the experiment publishes no exposure of its own. A holdout beats audience
   targeting, full-on and custom assignments. `set_override()` and a matching
   assignment rule still win over it.
-- For a variable key, an experiment the unit is assigned to (or overridden or
-  rule-assigned in) wins over a held-out one. The held-out experiment's
-  control value is the fallback when no other experiment wins the key.
-- The first `treatment()` or `variable_value()` on a covered experiment also
-  publishes one exposure for each covering holdout (its id, name and arm), once
-  per holdout and unit type. `peek()` and `peek_variable_value()` publish
-  nothing.
+- For a variable key (see Shared variable keys), a held-out experiment never
+  wins over one the unit is assigned to, overridden or rule-assigned in. When
+  no candidate wins, the first held-out candidate supplies its control value,
+  or your default if its control variant lacks the key.
+- The first `treatment()` on a covered experiment also publishes one exposure
+  for each covering holdout (its id, name and arm), once per holdout and unit
+  type. `variable_value()` does so for every candidate it checks for the key,
+  as the Java SDK does, while still exposing only the winning experiment.
+  `peek()` and `peek_variable_value()` publish nothing.
 - The arm is kept until the holdout's iteration changes; other edits to the
   holdout do not re-randomise the unit.
 - Set the unit of each covered experiment's unit type before the first
