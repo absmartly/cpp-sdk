@@ -11,8 +11,10 @@
   full-on) returns variant 0 with control variables and publishes no exposure
   of its own; each covering holdout publishes one ordinary exposure per unit
   type. Overrides and matching assignment rules win over a holdout. Payloads
-  without holdouts assign and publish exactly as before. Ports javascript-sdk#65
-  and java-sdk#12.
+  without holdouts assign and publish exactly as before. A holdout arm is
+  chosen with javascript-sdk's probability scale, so a unit whose hash lands
+  exactly on a split boundary gets the same arm in every SDK. Ports
+  javascript-sdk#65 and java-sdk#12.
 - Shared variable keys with holdouts, as in java-sdk: a held-out candidate
   never wins a key over a candidate the unit is in; when no candidate wins, the
   first held-out candidate supplies its control value (or the caller default
@@ -20,23 +22,27 @@
   exposures of every candidate it checks, and the winner's own exposure only
   when the winner is not held out. `peek_variable_value()` publishes nothing.
 
-### Fixed
-
-- A holdout arm is chosen with javascript-sdk's probability scale, so a unit
-  whose hash lands exactly on a split boundary gets the same arm in every SDK.
-- An event logger that refreshed the context from an exposure and read the same
-  experiment again could change what the outer `treatment()`/`variable_value()`
-  returned; both now return the decision they exposed, as in javascript-sdk.
-
 ### Notes
 
 - New fields grow the public model and `Context` layouts; rebuild everything
   that includes the SDK headers when upgrading (see Installed Package in the
   README). `ContextData` and `ExperimentData` keep their 1.0.0
   structured-binding shapes (1 and 19 elements); reach `holdouts`,
-  `holdoutIds` and `holdoutType` by name. Code that
-  aggregate-initializes `ExperimentData` or `ContextData` positionally still
-  compiles, but `-Wextra` reports the appended fields as missing initializers.
+  `holdoutIds` and `holdoutType` by name. A type derived from either one has
+  no such shape: a structured binding of it now binds every member (2 and 21
+  names). Code that aggregate-initializes `ExperimentData` or `ContextData`
+  positionally still compiles, but `-Wextra` reports the appended fields as
+  missing initializers.
+
+- Cached reads cost the same as in 1.0.1 or less, but the first resolution of
+  each experiment is slightly slower without holdouts (measured on GCC 15.2,
+  aarch64: first `peek()` 295 to 304 ns, first `treatment()` 2,168 to
+  2,184 ns), because each cached assignment is 24 bytes larger.
+
+- `refresh()` copies and indexes the new payload before installing it, so a
+  `std::bad_alloc` while doing so leaves the previous data installed and
+  readable. As in 1.0.1, an allocation failure inside a nlohmann/json
+  destructor during that copy still terminates the process.
 
 - All exposures of one `treatment()` call on a covered experiment, and of one
   `variable_value()` call (its holdouts' and the winner's), are queued before

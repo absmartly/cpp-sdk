@@ -240,6 +240,9 @@ private:
     // Kept across refreshes so a holdout exposure fires once per (id, unit type) and iteration.
     std::map<std::pair<int, std::string>, std::shared_ptr<HoldoutAssignment>> holdout_assignments_;
 
+    // Variable reads that reused their candidate's index entry instead of looking the name up.
+    unsigned long long index_reuses_ = 0;
+
 };
 
 } // namespace absmartly

@@ -2380,6 +2380,21 @@ TEST_CASE("Holdouts: a parse-error logger can replace the payload with an empty 
     REQUIRE(context.variable_value("shape", "default") == "default");
 }
 
+TEST_CASE("Holdouts: variable reads reuse each candidate's index entry", "[holdouts][variables][cost]") {
+    // The first candidate's unit is missing, so each read checks both candidates. Each check
+    // must use the indexed entry, not look the experiment up by name again.
+    auto first = with_variables(new_experiment(1, "exp_first", "user_id"), "color");
+    Context context(config_with(UID), data_of({}, {first, with_variables(new_experiment(2, "exp_second"), "color")}));
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+
+    const auto before = ContextTestAccess::index_reuses(context);
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+    REQUIRE(context.peek_variable_value("color", "default") == "treatment");
+    REQUIRE(ContextTestAccess::index_reuses(context) == before + 4);
+    context.peek("exp_second");
+    REQUIRE(ContextTestAccess::index_reuses(context) == before + 4);
+}
+
 TEST_CASE("Holdouts: ExperimentData keeps its 1.0.0 structured-binding shape", "[holdouts][compat]") {
     static_assert(std::tuple_size_v<ExperimentData> == 19);
     static_assert(std::is_same_v<std::tuple_element_t<0, ExperimentData>, int>);

@@ -695,6 +695,8 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
     if (experiment == nullptr) {
         auto exp_it = index_.find(experiment_name);
         experiment = (exp_it != index_.end()) ? &exp_it->second : nullptr;
+    } else {
+        ++index_reuses_;
     }
 
     auto ass_it = assignments_.find(experiment_name);

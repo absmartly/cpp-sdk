@@ -474,7 +474,8 @@ in the Web Console and arrive with the context data
 
 Holdout ids are integers on the wire. A holdout id sent as a string (`"11"`)
 is ignored here, whereas javascript-sdk coerces it; the Collector never sends
-one.
+one. Likewise a holdout without a `name` publishes its exposure with an empty
+name, where javascript-sdk leaves the name out.
 
 Payloads without holdouts behave exactly as before.
 
