@@ -45,8 +45,10 @@
 - A refresh that changes only `audienceStrict`, or changes or removes the
   audience so that the unit's audience result flips, re-resolves a cached
   switchback for the current period (java-sdk keeps it until the period ends).
-  An audience edit that leaves the result unchanged exposes nothing again. The
-  unit-experiment cache behaves as in 1.1.0.
+  This applies only where the audience decided the arm: an unchanged override
+  and a period won by a matching rule keep their cached arm. An audience edit
+  that leaves the result unchanged exposes nothing again. The unit-experiment
+  cache behaves as in 1.1.0.
 - 1.1.0 source keeps compiling: `ContextData`, `ExperimentData`, `Assignment`
   and `ExperimentIndex` keep their released structured-binding shapes (1, 19, 22
   and 4 elements), `Assignment` positional initializers still bind every
