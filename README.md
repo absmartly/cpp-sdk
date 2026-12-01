@@ -66,6 +66,16 @@ find_package(absmartly-sdk 1.0 REQUIRED)
 target_link_libraries(your_target PRIVATE absmartly::absmartly-sdk)
 ```
 
+The package's version check (`SameMajorVersion`) selects a package with the
+same major version; it is not a binary-compatibility guarantee. Public types
+such as `ContextData`, `ExperimentData` and `Context` gain fields in 1.1.0.
+Existing positional initializers remain valid, and `ContextData` and
+`ExperimentData` keep their 1.0.0 structured-binding shapes (`auto&
+[experiments] = data`, and the 19 released `ExperimentData` members); access
+the new holdout fields by name. The binary layout changes, so rebuild
+your application and every library that includes the SDK headers against the
+SDK version you link. Do not mix objects compiled against different SDK versions.
+
 ## Getting Started
 
 Please follow the [installation](#installation) instructions before trying the following code.
@@ -85,6 +95,7 @@ int main() {
     client_config.api_key = "YOUR_API_KEY";
     client_config.application = "website";
     client_config.environment = "production";
+    client_config.application_version = "100204"; // optional, sent as X-Application-Version
     auto sdk = absmartly::SDK::create_simple(client_config);
 
     absmartly::ContextConfig ctx_config;
@@ -96,6 +107,10 @@ int main() {
     return 0;
 }
 ```
+
+`application_version` is sent as `X-Application-Version` with every request.
+The collector reads it as a whole number, so only 1 to 18 digits are sent
+as-is; anything else, such as `"2.4.1"`, or no version, is sent as `0`.
 
 #### Alternative: Using Configuration Objects
 
@@ -425,6 +440,59 @@ have one percentage per variant, it is ignored and normal assignment applies;
 later rules are not tried. Rules that are malformed in any other way are
 skipped. Rule-assigned exposures are flagged `ruleOverride` so the backend can
 exclude them from analysis.
+
+### Holdouts
+
+A holdout keeps a share of your units out of a group of experiments, so you can
+measure the combined effect of everything the group ships. Holdouts are set up
+in the Web Console and arrive with the context data
+(`ContextData::holdouts`); each experiment lists the holdouts covering it in
+`ExperimentData::holdoutIds`. There is nothing to call: `treatment()`,
+`peek()`, `variable_value()` and `peek_variable_value()` apply them.
+
+- The unit is randomised into one of the holdout's arms with the covered
+  experiment's unit type. Arm 0 holds the unit out. A holdout with three arms
+  (a three-way split) also holds the unit out at arm 1, but only of covered
+  experiments that are not full-on; full-on experiments keep their full-on
+  variant there. Any other arm leaves the experiment to its normal assignment.
+- A unit held out by any one of an experiment's holdouts gets variant 0, and
+  the experiment publishes no exposure of its own. A holdout beats audience
+  targeting, full-on and custom assignments. `set_override()` and a matching
+  assignment rule still win over it.
+- For a variable key (see Shared variable keys), a held-out experiment never
+  wins over one the unit is assigned to, overridden or rule-assigned in. When
+  no candidate wins, the first held-out candidate supplies its control value,
+  or your default if its control variant lacks the key.
+- The first `treatment()` on a covered experiment also publishes one exposure
+  for each covering holdout (its id, name and arm), once per holdout and unit
+  type. `variable_value()` does so for every candidate it checks for the key,
+  as the Java SDK does, while still exposing only the winning experiment.
+  `peek()` and `peek_variable_value()` publish nothing.
+- The arm is kept until the holdout's iteration changes; other edits to the
+  holdout do not re-randomise the unit.
+- Set the unit of each covered experiment's unit type before the first
+  `treatment()` or `variable_value()` on it. Without the unit the holdout
+  cannot be evaluated, and an experiment already exposed that way keeps its
+  decision (so it never publishes a second, conflicting exposure). A `peek()`
+  or `peek_variable_value()` before the unit is set is fine: the decision is
+  made again once the unit arrives.
+
+Holdout ids are integers on the wire. A holdout id sent as a string (`"11"`)
+is ignored here, whereas javascript-sdk coerces it; the Collector never sends
+one. Likewise a holdout without a `name` publishes its exposure with an empty
+name, where javascript-sdk leaves the name out.
+
+Payloads without holdouts behave exactly as before.
+
+### Containment Operators
+
+`in` and its alias `contains` take the haystack first, then the needle: a list
+contains an equal element, a string contains a substring, and an object
+contains a key. A null haystack or needle gives no match.
+
+```cpp
+// {"contains": [{"var": "tags"}, {"value": "beta"}]} matches tags ["beta", "pro"]
+```
 
 ### Semantic Version Operators
 

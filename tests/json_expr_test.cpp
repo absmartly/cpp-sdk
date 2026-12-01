@@ -398,12 +398,16 @@ TEST_CASE("JsonExpr integration tests", "[evaluator][integration]") {
     }
 
     SECTION("membership is haystack-first and preserves null results") {
-        auto english = binary_op("in", value_for(json::array({"en-US", "en-GB"})), var_for("language"));
-        REQUIRE(evaluator.evaluate_boolean(english, john));
-        REQUIRE(evaluator.evaluate_boolean(english, terry));
-        REQUIRE_FALSE(evaluator.evaluate_boolean(english, kate));
-        REQUIRE_FALSE(evaluator.evaluate_boolean(english, maria));
-        REQUIRE(evaluator.evaluate(binary_op("in", value_for(nullptr), var_for("language")), john).is_null());
+        // `contains` is an alias of `in`.
+        for (const char* op : {"in", "contains"}) {
+            CAPTURE(op);
+            auto english = binary_op(op, value_for(json::array({"en-US", "en-GB"})), var_for("language"));
+            REQUIRE(evaluator.evaluate_boolean(english, john));
+            REQUIRE(evaluator.evaluate_boolean(english, terry));
+            REQUIRE_FALSE(evaluator.evaluate_boolean(english, kate));
+            REQUIRE_FALSE(evaluator.evaluate_boolean(english, maria));
+            REQUIRE(evaluator.evaluate(binary_op(op, value_for(nullptr), var_for("language")), john).is_null());
+        }
     }
 
     SECTION("regex matching handles invalid patterns") {

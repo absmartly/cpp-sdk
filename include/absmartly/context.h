@@ -20,6 +20,27 @@
 
 namespace absmartly {
 
+// A unit's arm in one holdout, cached per (holdout id, unit type) while the
+// holdout's iteration is unchanged. The arm count is pinned with the arm: arm 1
+// means something else in a 2-arm and a 3-arm holdout.
+struct HoldoutAssignment {
+    int id = 0;
+    int iteration = 0;
+    std::string unit_type;
+    int variant = 0;
+    size_t arm_count = 0;
+    bool exposed = false;
+};
+
+// A holdout covering an experiment, as it was when the assignment was resolved.
+// `assignment` is null when the experiment's unit was missing.
+struct HoldoutPin {
+    int id = 0;
+    int iteration = 0;
+    std::string name;
+    std::shared_ptr<HoldoutAssignment> assignment;
+};
+
 struct Assignment {
     int id = 0;
     int iteration = 0;
@@ -50,6 +71,10 @@ struct Assignment {
     std::map<std::string, nlohmann::json> variables;
     bool has_variables = false;
     int attrs_seq = 0;
+    bool suppressed = false;
+    // The holdouts covering the experiment when this was resolved, in id order;
+    // null when there are none. Exposures fire from these, never re-resolved.
+    std::shared_ptr<const std::vector<HoldoutPin>> holdouts;
 };
 
 struct ExperimentIndex {
@@ -57,6 +82,7 @@ struct ExperimentIndex {
     std::vector<std::map<std::string, nlohmann::json>> variables;
     // data->assignmentRules parsed once; null when there are none or they are invalid.
     nlohmann::json assignment_rules;
+    std::vector<const HoldoutData*> holdouts; // Sorted by id, unique; non-owning, like data.
 };
 
 struct RuleResolution {
@@ -132,11 +158,23 @@ private:
     // changes only CPU cost.
     friend struct ContextTestAccess;
 
-    Assignment& get_or_create_assignment(const std::string& experiment_name);
-    std::pair<const std::string*, Assignment*> variable_assignment(const std::string& key);
+    // A supplied index must belong to the live data generation; all validation still runs.
+    Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment = nullptr);
+    std::pair<const std::string*, Assignment*> variable_assignment(const std::string& key,
+                                                                   std::vector<nlohmann::json>* holdout_events);
     void queue_exposure(const std::string& experiment_name, const Assignment& assignment);
+    void trigger_exposures(const std::string& experiment_name, const Assignment& assignment);
+    nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment);
+    void enqueue_holdout_exposures(const std::vector<HoldoutPin>& holdouts, std::vector<nlohmann::json>& events);
+    std::shared_ptr<HoldoutAssignment> get_holdout_assignment(const HoldoutData& holdout, const std::string& unit_type);
+    static bool holdouts_match(const ExperimentIndex& experiment, const Assignment& assignment);
 
     void build_index();
+    // Indexes data into the given maps (pointers into data) and collects variant parse errors;
+    // touches no member, so a throw leaves the context unchanged.
+    static void index_data(const ContextData& data, std::map<std::string, ExperimentIndex>& index,
+                           std::map<std::string, std::vector<const ExperimentIndex*>>& index_variables,
+                           std::vector<nlohmann::json>& errors);
 
     bool experiment_matches(const ExperimentData& experiment, const Assignment& assignment) const;
     bool audience_matches(const ExperimentData& experiment, Assignment& assignment);
@@ -198,6 +236,13 @@ private:
     std::future<ContextData> data_future_;
 
     AudienceMatcher audience_matcher_;
+
+    // Kept across refreshes so a holdout exposure fires once per (id, unit type) and iteration.
+    std::map<std::pair<int, std::string>, std::shared_ptr<HoldoutAssignment>> holdout_assignments_;
+
+    // Variable reads that reused their candidate's index entry instead of looking the name up.
+    unsigned long long index_reuses_ = 0;
+
 };
 
 } // namespace absmartly
