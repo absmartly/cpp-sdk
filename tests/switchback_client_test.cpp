@@ -134,6 +134,17 @@ long ordinary_fetch_allocations(const std::string& spelling) {
 }
 TEST_CASE("Switchback client: ordinary escaped strings do not build a second DOM", "[switchback][client][cost]") {
     const auto literal = ordinary_fetch_allocations("ordinary");
+    // A real ordered decode costs more even before the Client future/response overhead. This
+    // pins the ordinary route without a toolchain-specific absolute allocation budget.
+    fetch_allocations = 0;
+    allocation_observer = &count_fetch_allocation;
+    const auto ordered = nlohmann::ordered_json::parse(
+        R"({"experiments":[{"id":1,"name":"ordinary","unitType":"u","iteration":1,"seedHi":0,"seedLo":0}]})")
+        .get<ContextData>();
+    allocation_observer = nullptr;
+    const auto ordered_allocations = fetch_allocations.load();
+    REQUIRE(ordered.experiments.size() == 1);
+    REQUIRE(literal < ordered_allocations);
     // Same decoded experiment, including the escaped letter: allocations must stay the same.
     const auto escaped = ordinary_fetch_allocations(R"(ordinar\u0079)");
     REQUIRE(escaped == literal);
