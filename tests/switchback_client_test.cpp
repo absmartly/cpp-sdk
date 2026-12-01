@@ -53,6 +53,22 @@ TEST_CASE("Switchback client: a fetched payload keeps each cluster map in its se
     REQUIRE(keys == std::vector<std::string>{"user_id", "device_id", "store_id"});
 }
 
+TEST_CASE("Switchback client: an escaped cluster map name keeps its served order", "[switchback][client]") {
+    // "switchback\u0043lusters" and "\u0073witchbackClusters" are both switchbackClusters.
+    for (const char* name : {R"(switchback\u0043lusters)", R"(\u0073witchbackClusters)"}) {
+        INFO(name);
+        Client client(config(), std::make_shared<PayloadHTTPClient>(
+                                    std::string(R"({"experiments":[{"id":1,"name":"s","unitType":"u","iteration":1,)"
+                                                R"("seedHi":0,"seedLo":0,"randomizationType":"switchback",")") +
+                                    name + R"(":{"user_id":"a","device_id":"b"}}]})"));
+        const auto data = client.get_context_data().get();
+        std::vector<std::string> keys;
+        const auto& map = data.experiments.at(0).switchbackClusters;
+        for (auto it = map.begin(); it != map.end(); ++it) keys.push_back(it.key());
+        REQUIRE(keys == std::vector<std::string>{"user_id", "device_id"});
+    }
+}
+
 TEST_CASE("Switchback: malformed known fields stay forward compatible", "[switchback][models][compat]") {
     const auto payload = nlohmann::ordered_json::parse(
         R"({"experiments":[{"id":1,"name":"sb","unitType":"store_id","iteration":1,"seedHi":0,"seedLo":0,"split":[0.5,0.5],"trafficSplit":[0,1],"variants":[{"name":"A","config":null},{"name":"B","config":null}],"randomizationType":"switchback","switchbackClusters":{"store_id":"city"},"switchbackClusterValues":"not-an-array","switchbackStartAt":"soon","switchbackPeriodMs":1.5,"switchbackEstimand":{"future":true}},{"id":2,"name":"unit","unitType":"store_id","iteration":1,"seedHi":0,"seedLo":0,"split":[0.5,0.5],"trafficSplit":[0,1],"variants":[{"name":"A","config":null},{"name":"B","config":null}]}]})");

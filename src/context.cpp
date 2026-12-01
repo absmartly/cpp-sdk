@@ -292,16 +292,19 @@ void Context::set_custom_assignments(const std::map<std::string, int>& assignmen
 int Context::treatment(const std::string& experiment_name) {
     check_ready(true);
 
-    std::optional<int64_t> now;
-    auto& assignment = get_or_create_assignment(experiment_name, now);
+    if (switchbacks_) {
+        return switchback_treatment(experiment_name);
+    }
+
+    auto& assignment = get_or_create_assignment(experiment_name);
     // Read before the exposure logger runs: it may refresh or override, replacing this entry.
     const int variant = assignment.variant;
 
     if (!assignment.exposed) {
-        // Only an exposure runs the event logger, which may call back in and drop state.
+        // Only an exposure runs the event logger, which may call back in and load a switchback.
         const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
         assignment.exposed = true;
-        trigger_exposures(experiment_name, assignment, now);
+        trigger_exposures(experiment_name, assignment);
     }
 
     return variant;
@@ -310,9 +313,11 @@ int Context::treatment(const std::string& experiment_name) {
 int Context::peek(const std::string& experiment_name) {
     check_ready(true);
 
-    std::optional<int64_t> now;
-    auto& assignment = get_or_create_assignment(experiment_name, now);
-    return assignment.variant;
+    if (switchbacks_) {
+        std::optional<int64_t> now;
+        return get_or_create_assignment(experiment_name, now).variant;
+    }
+    return get_or_create_assignment(experiment_name).variant;
 }
 
 // The candidates for a key are the experiments whose variants define it, by id ascending. The
@@ -334,7 +339,8 @@ std::pair<const std::string*, Assignment*> Context::variable_assignment(const st
     std::pair<const std::string*, Assignment*> suppressed_fallback{nullptr, nullptr};
     for (const auto* experiment_index : var_it->second) {
         const std::string& experiment_name = experiment_index->data->name;
-        auto& assignment = get_or_create_assignment(experiment_name, experiment_index, now);
+        auto& assignment = switchbacks_ ? get_or_create_assignment(experiment_name, experiment_index, now)
+                                        : get_or_create_assignment(experiment_name, experiment_index);
         if (holdout_events != nullptr && assignment.holdouts) {
             enqueue_holdout_exposures(*assignment.holdouts, *holdout_events);
         }
@@ -354,10 +360,17 @@ nlohmann::json Context::variable_value(const std::string& key, const nlohmann::j
 
     // No event logger runs until every exposure of this read is queued, so a logger that
     // refreshes or finalizes cannot change the walk or leave part of the read unpublished.
-    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
     std::vector<nlohmann::json> events;
     std::optional<int64_t> now;
     auto [experiment_name, assignment] = variable_assignment(key, &events, now);
+    if (events.empty() && (assignment == nullptr || assignment->exposed)) {
+        // Nothing to expose, so no event logger runs.
+        if (assignment == nullptr) return default_value;
+        auto value_it = assignment->variables.find(key);
+        return value_it != assignment->variables.end() ? value_it->second : default_value;
+    }
+    // Only an exposure runs the event logger, which may call back in and drop state.
+    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
     if (assignment == nullptr) {
         for (const auto& event : events) {
             emit_event("exposure", event);
@@ -873,6 +886,10 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
 
     assignments_[experiment_name] = std::move(assignment);
     return assignments_[experiment_name];
+}
+
+void Context::trigger_exposures(const std::string& experiment_name, const Assignment& assignment) {
+    trigger_exposures(experiment_name, assignment, std::nullopt);
 }
 
 void Context::trigger_exposures(const std::string& experiment_name, const Assignment& assignment,

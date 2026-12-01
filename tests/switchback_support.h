@@ -139,10 +139,16 @@ struct ContextTestAccess {
     }
     static bool has_switchback_state(Context& context) { return context.switchbacks_ != nullptr; }
     // Whether the current slot's rules string was last compared against the current data load.
+    // A missing slot fails the test: it must not read as a retained slot with a stale memo.
     static bool rules_checked_this_load(Context& context, const std::string& name) {
+        REQUIRE(context.switchbacks_);
         const auto index = context.index_.find(name);
+        REQUIRE(index != context.index_.end());
+        REQUIRE(index->second.switchback);
         const auto epoch = context.switchbacks_->epochs.find(name);
+        REQUIRE(epoch != context.switchbacks_->epochs.end());
         const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
+        REQUIRE(slot != epoch->second.slots.end());
         return slot->second.assignment.rule_data_seq == context.data_seq_;
     }
     // Slots dropped while a call was in progress, parked until the outermost call returns.

@@ -30,6 +30,9 @@ struct SwitchbackSlot {
     SwitchbackServing serving;
     // The custom assignment read when the slot was resolved, consulted or not.
     std::optional<int> custom;
+    // audienceStrict when the slot was resolved. The identity and the attribute sequence miss a
+    // refresh that changes only it, so the cache compares it directly.
+    bool audience_strict = false;
     // Nothing is recorded for it: no linked unit, an ineligible cluster, or no draw. Such a slot
     // is created already exposed.
     bool silent = false;

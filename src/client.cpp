@@ -100,7 +100,8 @@ std::future<ContextData> Client::get_context_data() {
         std::string body(response.content.begin(), response.content.end());
         // nlohmann::json sorts object keys, so a payload with a switchback cluster map, whose
         // order decides the serving unit, is decoded through ordered_json. Others decode as before.
-        if (body.find("\"switchbackClusters\"") != std::string::npos) {
+        // A key can spell a letter only as a \uXXXX escape, so any body with one is decoded ordered.
+        if (body.find("switchbackClusters") != std::string::npos || body.find("\\u") != std::string::npos) {
             return nlohmann::ordered_json::parse(body).get<ContextData>();
         }
         return nlohmann::json::parse(body).get<ContextData>();

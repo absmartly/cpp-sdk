@@ -81,6 +81,20 @@ void Context::retire_replaced_switchbacks() {
     }
 }
 
+int Context::switchback_treatment(const std::string& experiment_name) {
+    std::optional<int64_t> now;
+    auto& assignment = get_or_create_assignment(experiment_name, now);
+    // Read before the exposure logger runs: it may refresh or override, replacing this entry.
+    const int variant = assignment.variant;
+    if (!assignment.exposed) {
+        // Only an exposure runs the event logger, which may call back in and drop state.
+        const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
+        assignment.exposed = true;
+        trigger_exposures(experiment_name, assignment, now);
+    }
+    return variant;
+}
+
 Assignment& Context::get_or_create_assignment(const std::string& experiment_name, std::optional<int64_t>& now) {
     // No switchback ever loaded: exactly the unit path, with its single name lookup.
     if (!switchbacks_) return get_or_create_assignment(experiment_name);
@@ -203,7 +217,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                                        rule_matches(experiment, existing);
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
-                rules_current && audience_matches(data, existing)) {
+                data.audienceStrict == slot.audience_strict && rules_current && audience_matches(data, existing)) {
                 existing.attrs_seq = attrs_seq_;
                 return existing;
             }
@@ -212,6 +226,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
 
     SwitchbackSlot slot;
     slot.custom = custom;
+    slot.audience_strict = data.audienceStrict;
     // Within a slot the serving unit and cluster key are read once: a slot rebuilt in the same
     // epoch keeps them, unless no linked unit was set then.
     if (cached != slots.end() && cached->second.serving.status != SwitchbackServing::Status::Absent) {

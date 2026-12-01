@@ -570,6 +570,37 @@ TEST_CASE("Switchback: a strict audience mismatch is recorded as control", "[swi
     }
 }
 
+TEST_CASE("Switchback: a refresh that only flips audienceStrict re-resolves the cached slot",
+          "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    // Period 1 draws 1, so a control 0 can only be the strict mismatch.
+    REQUIRE(EXPECTED_2_ARMS[1] == 1);
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = STRICT_GOLD_AUDIENCE;
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    SECTION("to strict") {
+        auto context = create(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        context->refresh(data_of({strict}));
+        TestClock::now = ANCHOR + HOUR + 7;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(published(*context) ==
+                json::array({store_exposure(1, "exp_sb", 1, ANCHOR + HOUR + 5, {true, true, false, false, false, true}),
+                             store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 7, STRICT_MISMATCH)}));
+    }
+    SECTION("to lenient") {
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        TestClock::now = ANCHOR + HOUR + 7;
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(published(*context) ==
+                json::array({store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 5, STRICT_MISMATCH),
+                             store_exposure(1, "exp_sb", 1, ANCHOR + HOUR + 7, {true, true, false, false, false, true})}));
+    }
+}
+
 TEST_CASE("Switchback: a strict audience mismatch exposure serializes exactly", "[switchback][context][audience]") {
     ClockScope clock;
     auto experiment = switchback(2, HOUR);
@@ -1190,7 +1221,6 @@ TEST_CASE("Switchback: a rule that starts matching mid-period applies in that pe
     experiment.assignmentRules = R"({"rules":[{"type":"assign","environments":[],"variant":1,)"
                                  R"("conditions":{"and":[{"eq":[{"var":"tier"},{"value":"gold"}]}]}}]})";
     auto context = create(data_of({experiment}));
-    REQUIRE(EXPECTED_2_ARMS[0] == 0);
     REQUIRE(context->treatment("exp_sb") == 0);
     context->set_attribute("tier", "gold");
     REQUIRE(context->treatment("exp_sb") == 1);
@@ -1260,6 +1290,8 @@ TEST_CASE("Switchback: a logger that refreshes in a first switchback mid-call do
           "[switchback][context][reentrancy]") {
     ClockScope clock(ANCHOR + 5);
     auto unit = as_unit(switchback(2, HOUR));
+    // Full-on 1 for the unit experiment, so the outer result cannot be the nested switchback's arm.
+    unit.fullOnVariant = 1;
     auto logger = std::make_shared<ExposureLog>();
     bool refreshed = false;
     logger->on_exposure = [&](Context& context) {
@@ -1270,14 +1302,12 @@ TEST_CASE("Switchback: a logger that refreshes in a first switchback mid-call do
     };
     SECTION("treatment") {
         auto context = create(data_of({unit}), units({{UNIT_TYPE, UID}}), logger);
-        const int variant = context->treatment("exp_sb");
-        REQUIRE((variant == 0 || variant == 1));
+        REQUIRE(context->treatment("exp_sb") == 1);
         REQUIRE(context->pending() == 2);
     }
     SECTION("variable_value") {
         auto context = create(data_of({unit}), units({{UNIT_TYPE, UID}}), logger);
-        const json value = context->variable_value("sb.arm", -1);
-        REQUIRE((value == 0 || value == 1));
+        REQUIRE(context->variable_value("sb.arm", -1) == 1);
         REQUIRE(context->pending() == 2);
     }
 }

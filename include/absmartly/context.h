@@ -79,11 +79,12 @@ struct Assignment {
     bool has_variables = false;
     int attrs_seq = 0;
     bool suppressed = false;
+    // A switchback slot: exposed with the clock reading of the call that exposes it. Placed in
+    // padding, so the cached assignment keeps its 1.1.0 size.
+    bool switchback = false;
     // The holdouts covering the experiment when this was resolved, in id order;
     // null when there are none. Exposures fire from these, never re-resolved.
     std::shared_ptr<const std::vector<HoldoutPin>> holdouts;
-    // A switchback slot: exposed with the clock reading of the call that exposes it.
-    bool switchback = false;
 };
 
 struct ExperimentIndex {
@@ -176,8 +177,9 @@ private:
                                                                    std::optional<int64_t>& now);
     void queue_exposure(const std::string& experiment_name, const Assignment& assignment,
                         const std::optional<int64_t>& now);
+    void trigger_exposures(const std::string& experiment_name, const Assignment& assignment);
     void trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
-                           const std::optional<int64_t>& now = std::nullopt);
+                           const std::optional<int64_t>& now);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment);
     void enqueue_holdout_exposures(const std::vector<HoldoutPin>& holdouts, std::vector<nlohmann::json>& events);
     std::shared_ptr<HoldoutAssignment> get_holdout_assignment(const HoldoutData& holdout, const std::string& unit_type);
@@ -259,6 +261,8 @@ private:
 
     // Switchback experiments (src/context_switchback.cpp). A call reads the clock at most once,
     // when it first meets a switchback, and resolves and exposes every switchback at that reading.
+    // treatment() once a switchback has been loaded; out of line, off the unit path.
+    int switchback_treatment(const std::string& experiment_name);
     Assignment& get_or_create_assignment(const std::string& experiment_name, std::optional<int64_t>& now);
     Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment,
                                          std::optional<int64_t>& now);

@@ -98,6 +98,7 @@ TEST_CASE("Switchback cluster: a numeric uid clusters like its canonical string"
         }
         REQUIRE(schedules[0] == expected_schedule("Lisboa"));
         REQUIRE(schedules[0] == schedules[1]);
+        REQUIRE(events[0].units.size() == 1);
         REQUIRE(events[0].units[0].uid == hash_unit(text));
         REQUIRE(json(events[0]) == json(events[1]));
     }
@@ -113,7 +114,9 @@ TEST_CASE("Switchback cluster: numeric uids match the independent reference", "[
         context->set_attribute("region", 123456789);
         context->treatment("exp_sb");
         const auto event = context->publish();
+        REQUIRE(event.units.size() == 1);
         REQUIRE(event.units[0].uid == hash);
+        REQUIRE(event.exposures.size() == 1);
         REQUIRE(wire(event.exposures[0]) == store_exposure(schedule[0], ANCHOR));
         REQUIRE(peek_schedule(*context) == schedule);
     }
@@ -664,6 +667,7 @@ TEST_CASE("Switchback rule: traffic uses the serving uid, not the experiment's u
         const auto a = resolve_sbc({{"session_store", key}, {"profile", store(key)}}, {experiment, ordinary},
                                    {{SESSION, witnesses[serving_eligible ? 1 : 0]},
                                     {USER, witnesses[serving_eligible ? 0 : 1]}});
+        REQUIRE(a.has_value());
         REQUIRE(a->unit == SESSION);
         REQUIRE(a->eligible == serving_eligible);
         REQUIRE(a->variant == (serving_eligible ? scheduled(key) : 0));
@@ -676,6 +680,7 @@ TEST_CASE("Switchback rule: traffic uses the serving uid, not the experiment's u
 
 TEST_CASE("Switchback rule: one matching unit serves its value", "[switchback][rule]") {
     const auto a = resolve_sbc({{"profile", store("s-17")}}, {{USER, "u1"}});
+    REQUIRE(a.has_value());
     REQUIRE(a->eligible);
     REQUIRE(a->unit == USER);
     REQUIRE(a->variant == scheduled("s-17"));
@@ -699,6 +704,7 @@ TEST_CASE("Switchback rule: a strict audience mismatch on an eligible cluster is
 
 TEST_CASE("Switchback rule: two agreeing units serve the value, two disagreeing ones are ineligible", "[switchback][rule]") {
     const auto agree = resolve_sbc({{"profile", store("s-17")}, {"session_store", "s-17"}}, {{USER, "u1"}, {SESSION, "x1"}});
+    REQUIRE(agree.has_value());
     REQUIRE(agree->eligible);
     REQUIRE(agree->variant == scheduled("s-17"));
     // session_id is first in declared order whatever the order the units were set in.
@@ -711,6 +717,7 @@ TEST_CASE("Switchback rule: a second uid for one unit type is rejected", "[switc
     Context context(units({{SESSION, "x1"}}), data_of({sbc()}));
     REQUIRE_THROWS(context.set_unit(SESSION, "x2"));
     const auto a = resolve_sbc({{"session_store", "s-17"}}, {{SESSION, "x1"}});
+    REQUIRE(a.has_value());
     REQUIRE(a->eligible);
     REQUIRE(a->variant == scheduled("s-17"));
 }
@@ -733,6 +740,7 @@ TEST_CASE("Switchback rule: non-string non-integer values are ineligible", "[swi
 TEST_CASE("Switchback rule: whole numbers are keyed by their decimal text", "[switchback][rule][values]") {
     REQUIRE(scheduled("17") != 0);
     const auto a = resolve_sbc({{"session_store", 17}}, {{SESSION, "x1"}});
+    REQUIRE(a.has_value());
     REQUIRE(a->eligible);
     REQUIRE(a->variant == scheduled("17"));
     REQUIRE(resolve_sbc({{"session_store", 17}, {"profile", store("17")}}, {{SESSION, "x1"}, {USER, "u1"}})->eligible);
@@ -742,6 +750,7 @@ TEST_CASE("Switchback rule: nested and array paths are read", "[switchback][rule
     auto experiment = sbc();
     experiment.switchbackClusters = clusters({{SESSION, "items/1/store"}});
     const auto a = resolve_sbc({{"items", json::array({store("a"), store("b")})}}, {{SESSION, "x1"}}, experiment);
+    REQUIRE(a.has_value());
     REQUIRE(a->variant == scheduled("b"));
     REQUIRE(scheduled("a") != scheduled("b"));
 }
@@ -750,7 +759,9 @@ TEST_CASE("Switchback rule: the exposure unit is the first matching unit in decl
     const std::string key = "s-18";
     REQUIRE(scheduled(key) != 0);
     const auto a = resolve_sbc({{"profile", store(key)}, {"session_store", key}}, {{USER, "u1"}, {SESSION, "x1"}});
+    REQUIRE(a.has_value());
     REQUIRE(a->unit == SESSION);
+    REQUIRE(a->exposures.size() == 1);
     REQUIRE(a->exposures[0].unit == SESSION);
     REQUIRE(a->variant == scheduled(key));
 }
@@ -771,7 +782,9 @@ TEST_CASE("Switchback rule: a unit without a value does not serve even if declar
     const std::string key = "s-17";
     REQUIRE(scheduled(key) != 0);
     const auto a = resolve_sbc({{"profile", store(key)}}, {{SESSION, "x1"}, {USER, "u1"}});
+    REQUIRE(a.has_value());
     REQUIRE(a->unit == USER);
+    REQUIRE(a->exposures.size() == 1);
     REQUIRE(a->exposures[0].unit == USER);
     REQUIRE(a->variant == scheduled(key));
 }
@@ -781,11 +794,13 @@ TEST_CASE("Switchback rule: the allow-list filters values; a null list admits ev
     filtered.switchbackClusterValues = std::vector<std::string>{"s-1", "s-2"};
     require_ineligible(resolve_sbc({{"session_store", "s-3"}}, {{SESSION, "x1"}}, filtered), SESSION);
     const auto allowed = resolve_sbc({{"session_store", "s-2"}}, {{SESSION, "x1"}}, filtered);
+    REQUIRE(allowed.has_value());
     REQUIRE(allowed->eligible);
     REQUIRE(allowed->variant == scheduled("s-2"));
     for (int i = 0; i < 20; ++i) {
         const std::string key = "s-" + std::to_string(i);
         const auto a = resolve_sbc({{"session_store", key}}, {{SESSION, "x1"}});
+        REQUIRE(a.has_value());
         REQUIRE(a->eligible);
         REQUIRE(a->variant == scheduled(key));
     }
@@ -798,6 +813,7 @@ TEST_CASE("Switchback rule: a valid cluster without a linked unit does not fall 
     REQUIRE(scheduled(key) != 0);
     REQUIRE_FALSE(resolve_sbc({{"session_store", key}, {"profile", store(key)}}, {{USER, "u1"}}, experiment));
     const auto linked = resolve_sbc({{"session_store", key}}, {{USER, "u1"}, {SESSION, "x1"}}, experiment);
+    REQUIRE(linked.has_value());
     REQUIRE(linked->unit == SESSION);
     REQUIRE(linked->variant == scheduled(key));
 }
@@ -1128,10 +1144,12 @@ TEST_CASE("Switchback parity: traffic follows the serving unit hash", "[switchba
         Context context(units({{STORE, "s1"}, {DEVICE, "device-" + std::to_string(u)}}), data_of({sb, twin}), log);
         context.set_attribute("geo", {{"city", "Porto"}});
         context.treatment("exp_unit");
+        REQUIRE(log->exposures.size() == 1);
         const bool twin_eligible = log->exposures[0].eligible;
         for (int p = 0; p < PERIODS; ++p) {
             TestClock::now = ANCHOR + p * HOUR;
             const int variant = context.treatment("exp_sb");
+            REQUIRE(log->exposures.size() == static_cast<size_t>(p + 2));
             const auto& e = log->exposures[static_cast<size_t>(p + 1)];
             REQUIRE(e.unit == DEVICE);
             REQUIRE(e.eligible == twin_eligible);
@@ -1170,6 +1188,7 @@ TEST_CASE("Switchback parity: repeated attribute names resolve to the latest, ma
     context.set_attribute("cluster", "Porto");
     TestClock::now = ANCHOR + 1;
     REQUIRE(context.treatment("exp_sb") == collector_variant("Porto", 0));
+    REQUIRE(log->exposures.size() == 1);
     REQUIRE(log->exposures[0].eligible);
 }
 
