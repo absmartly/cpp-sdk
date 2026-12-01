@@ -601,6 +601,45 @@ TEST_CASE("Switchback: a refresh that only flips audienceStrict re-resolves the 
     }
 }
 
+TEST_CASE("Switchback: a refresh that changes or removes a strict audience re-resolves the cached slot",
+          "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    // Period 1 draws 1, so a control 0 can only be the strict mismatch.
+    REQUIRE(EXPECTED_2_ARMS[1] == 1);
+    auto strict = switchback(2, HOUR);
+    strict.audience = STRICT_GOLD_AUDIENCE;
+    strict.audienceStrict = true;
+    auto edited = strict;
+    SECTION("removed") { edited.audience = nullptr; }
+    SECTION("changed to one the unit matches") {
+        edited.audience = R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]}]})";
+    }
+    auto context = create(data_of({strict}));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    // No attribute changes between the reads: only the audience edit can re-resolve the slot.
+    context->refresh(data_of({edited}));
+    TestClock::now = ANCHOR + HOUR + 7;
+    REQUIRE(context->treatment("exp_sb") == 1);
+    REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 5, STRICT_MISMATCH),
+                                               store_exposure(1, "exp_sb", 1, ANCHOR + HOUR + 7)}));
+}
+
+TEST_CASE("Switchback: an identical audience after a refresh keeps the cached slot", "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto strict = switchback(2, HOUR);
+    strict.audience = STRICT_GOLD_AUDIENCE;
+    strict.audienceStrict = true;
+    auto context = create(data_of({strict}));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    // The audience is compared once per data load: a new slot is stamped with its load.
+    REQUIRE(ContextTestAccess::audience_checked_this_load(*context, "exp_sb"));
+    context->refresh(data_of({strict}));
+    REQUIRE_FALSE(ContextTestAccess::audience_checked_this_load(*context, "exp_sb"));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    REQUIRE(ContextTestAccess::audience_checked_this_load(*context, "exp_sb"));
+    REQUIRE(context->pending() == 1);
+}
+
 TEST_CASE("Switchback: a strict audience mismatch exposure serializes exactly", "[switchback][context][audience]") {
     ClockScope clock;
     auto experiment = switchback(2, HOUR);
@@ -1030,7 +1069,9 @@ TEST_CASE("Switchback: a legacy switchback's unitType change is identity", "[swi
     auto context = create(data_of({legacy}), units({{UNIT_TYPE, UID}, {"user_id", "u1"}}));
     REQUIRE(context->treatment("exp_sb") == 0);
     REQUIRE(context->variable_value("sb.arm", -1) == 0);
-    REQUIRE(ContextTestAccess::switchback(*context, "exp_sb")->unit_type == UNIT_TYPE);
+    const auto first = ContextTestAccess::switchback(*context, "exp_sb");
+    REQUIRE(first.has_value());
+    REQUIRE(first->unit_type == UNIT_TYPE);
 
     auto other = legacy;
     other.unitType = "other";
@@ -1044,6 +1085,7 @@ TEST_CASE("Switchback: a legacy switchback's unitType change is identity", "[swi
     REQUIRE(context->treatment("exp_sb") == 0);
     REQUIRE(context->variable_value("sb.arm", -1) == 0);
     const auto resolution = ContextTestAccess::switchback(*context, "exp_sb");
+    REQUIRE(resolution.has_value());
     REQUIRE(resolution->unit_type == "user_id");
     REQUIRE_FALSE(resolution->eligible);
     REQUIRE(resolution->silent);

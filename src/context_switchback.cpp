@@ -218,9 +218,17 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // Rules are consulted only for an eligible cluster, so they cannot make another slot stale.
             const bool rules_current = slot.serving.status != SwitchbackServing::Status::Eligible ||
                                        rule_matches(experiment, existing);
+            // A refresh that changes or removes the audience re-resolves the slot, so a cached
+            // mismatch never outlives the audience that produced it.
+            bool audience_current = true;
+            if (slot.audience_data_seq != data_seq_) {
+                audience_current = data.audience == slot.audience;
+                if (audience_current) slot.audience_data_seq = data_seq_;
+            }
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
-                data.audienceStrict == slot.audience_strict && rules_current && audience_matches(data, existing)) {
+                data.audienceStrict == slot.audience_strict && audience_current && rules_current &&
+                audience_matches(data, existing)) {
                 existing.attrs_seq = attrs_seq_;
                 return existing;
             }
@@ -230,6 +238,8 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
     SwitchbackSlot slot;
     slot.custom = custom;
     slot.audience_strict = data.audienceStrict;
+    slot.audience = data.audience;
+    slot.audience_data_seq = data_seq_;
     // Within a slot the serving unit and cluster key are read once: a slot rebuilt in the same
     // epoch keeps them, unless no linked unit was set then.
     if (cached != slots.end() && cached->second.serving.status != SwitchbackServing::Status::Absent) {
