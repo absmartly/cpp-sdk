@@ -163,6 +163,16 @@ struct ContextTestAccess {
         REQUIRE(slot != epoch->second.slots.end());
         return slot->second.audience_data_seq == context.data_seq_;
     }
+    // The audience the current slot was last checked against.
+    static nlohmann::json slot_audience(Context& context, const std::string& name) {
+        const auto index = context.index_.find(name);
+        REQUIRE(index != context.index_.end());
+        const auto epoch = context.switchbacks_->epochs.find(name);
+        REQUIRE(epoch != context.switchbacks_->epochs.end());
+        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
+        REQUIRE(slot != epoch->second.slots.end());
+        return slot->second.audience;
+    }
     // Slots dropped while a call was in progress, parked until the outermost call returns.
     static size_t retired_slots(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired.size() : 0;

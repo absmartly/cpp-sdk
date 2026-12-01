@@ -188,6 +188,21 @@ static SwitchbackServing read_serving(const SwitchbackIndex& switchback, const s
     return serving;
 }
 
+// The audience result a resolution would record now: no audience, or one that cannot be
+// evaluated, is no mismatch.
+bool Context::audience_mismatch_for(const ExperimentData& data) {
+    const std::string audience = audience_string(data.audience);
+    if (audience.empty()) return false;
+    const auto result = audience_matcher_.evaluate(audience, get_attributes_map());
+    return result.has_value() && !*result;
+}
+
+// Whether resolving the slot evaluated the audience: only an eligible cluster's resolution gets
+// that far, and a matching rule wins before it.
+bool Context::audience_consulted(const internal::SwitchbackSlot& slot) {
+    return slot.serving.status == SwitchbackServing::Status::Eligible && !slot.assignment.rule_override;
+}
+
 Assignment& Context::switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
                                            int64_t now) {
     const auto& switchback = *experiment.switchback;
@@ -218,12 +233,18 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // Rules are consulted only for an eligible cluster, so they cannot make another slot stale.
             const bool rules_current = slot.serving.status != SwitchbackServing::Status::Eligible ||
                                        rule_matches(experiment, existing);
-            // A refresh that changes or removes the audience re-resolves the slot, so a cached
-            // mismatch never outlives the audience that produced it.
+            // A refresh that changes or removes the audience re-resolves the slot only when the
+            // unit's audience result flips, so a cached mismatch never outlives the audience that
+            // produced it and an edit that changes nothing exposes nothing again.
             bool audience_current = true;
             if (slot.audience_data_seq != data_seq_) {
-                audience_current = data.audience == slot.audience;
-                if (audience_current) slot.audience_data_seq = data_seq_;
+                if (data.audience != slot.audience && audience_consulted(slot)) {
+                    audience_current = audience_mismatch_for(data) == existing.audience_mismatch;
+                }
+                if (audience_current) {
+                    slot.audience = data.audience;
+                    slot.audience_data_seq = data_seq_;
+                }
             }
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
@@ -327,13 +348,7 @@ void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& ex
         return;
     }
 
-    const std::string audience = audience_string(data.audience);
-    if (!audience.empty()) {
-        const auto result = audience_matcher_.evaluate(audience, get_attributes_map());
-        if (result.has_value()) {
-            assignment.audience_mismatch = !*result;
-        }
-    }
+    assignment.audience_mismatch = audience_mismatch_for(data);
     if (data.audienceStrict && assignment.audience_mismatch) {
         // Recorded like a unit experiment's strict mismatch: control, not assigned.
         assignment.assigned = false;

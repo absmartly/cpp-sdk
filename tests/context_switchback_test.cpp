@@ -624,6 +624,59 @@ TEST_CASE("Switchback: a refresh that changes or removes a strict audience re-re
                                                store_exposure(1, "exp_sb", 1, ANCHOR + HOUR + 7)}));
 }
 
+TEST_CASE("Switchback: an audience edit that leaves the unit's result unchanged exposes nothing again",
+          "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    const char* matches_store = R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]}]})";
+    const char* matches_store_spaced = R"({"filter": [{"eq": [{"var": "store_key"}, {"value": "store-42"}]}]})";
+    const char* misses_gold = STRICT_GOLD_AUDIENCE;
+    const char* misses_silver = R"({"filter":[{"eq":[{"var":"tier"},{"value":"silver"}]}]})";
+    auto base = switchback(2, HOUR);
+    std::vector<ExperimentData> edits;
+    int expected = EXPECTED_2_ARMS[1];
+    Flags flags;
+    SECTION("rule-won slot, strict audience edited") {
+        base.assignmentRules = ASSIGN_VARIANT_1;
+        base.audienceStrict = true;
+        base.audience = misses_gold;
+        auto edited = base;
+        edited.audience = misses_silver;
+        edits = {edited};
+        expected = 1;
+        flags = RULE;
+    }
+    SECTION("matched unit, lenient audience edited") {
+        base.audience = matches_store;
+        auto edited = base;
+        edited.audience = R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]},{"value":true}]})";
+        edits = {edited};
+    }
+    SECTION("matched unit, strict audience reformatted") {
+        base.audienceStrict = true;
+        base.audience = matches_store;
+        auto edited = base;
+        edited.audience = matches_store_spaced;
+        edits = {edited};
+    }
+    SECTION("mismatched unit, lenient audience alternating over four refreshes") {
+        base.audience = misses_gold;
+        auto silver = base;
+        silver.audience = misses_silver;
+        edits = {silver, base, silver, base};
+        flags.audience_mismatch = true;
+    }
+    auto context = create(data_of({base}));
+    REQUIRE(context->treatment("exp_sb") == expected);
+    for (const auto& edited : edits) {
+        context->refresh(data_of({edited}));
+        TestClock::now += 1;
+        REQUIRE(context->treatment("exp_sb") == expected);
+        // The kept slot adopts the edited audience, so the next load compares against it.
+        REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience);
+    }
+    REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", expected, ANCHOR + HOUR + 5, flags)}));
+}
+
 TEST_CASE("Switchback: an identical audience after a refresh keeps the cached slot", "[switchback][context][audience][refresh]") {
     ClockScope clock(ANCHOR + HOUR + 5);
     auto strict = switchback(2, HOUR);

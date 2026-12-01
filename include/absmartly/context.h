@@ -360,6 +360,8 @@ private:
     Assignment& switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
                                       int64_t now);
     void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment, int64_t period);
+    bool audience_mismatch_for(const ExperimentData& data);
+    static bool audience_consulted(const internal::SwitchbackSlot& slot);
     static int64_t exposure_time(const Assignment& assignment, const std::optional<int64_t>& now);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment,
                                     int64_t exposed_at);
