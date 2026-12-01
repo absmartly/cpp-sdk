@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <absmartly/client.h>
+#include <atomic>
 #include "switchback_support.h"
 
 using namespace absmartly;
@@ -109,4 +110,35 @@ TEST_CASE("Switchback client: a payload without switchbacks decodes as before", 
     const auto data = client.get_context_data().get();
     REQUIRE(data.experiments.size() == 1);
     REQUIRE(data.experiments[0].switchbackClusters.is_null());
+}
+
+extern void (*allocation_observer)();
+namespace {
+std::atomic<long> fetch_allocations{0};
+void count_fetch_allocation() { ++fetch_allocations; }
+long ordinary_fetch_allocations(const std::string& spelling) {
+    Client client(config(), std::make_shared<PayloadHTTPClient>(
+        std::string(R"({"experiments":[{"id":1,"name":")") + spelling +
+        R"(","unitType":"u","iteration":1,"seedHi":0,"seedLo":0}]})"));
+    fetch_allocations = 0;
+    allocation_observer = &count_fetch_allocation;
+    try {
+        client.get_context_data().get();
+    } catch (...) {
+        allocation_observer = nullptr;
+        throw;
+    }
+    allocation_observer = nullptr;
+    return fetch_allocations;
+}
+}
+TEST_CASE("Switchback client: ordinary escaped strings do not build a second DOM", "[switchback][client][cost]") {
+    const auto literal = ordinary_fetch_allocations("ordinary");
+    // Same decoded experiment, including the escaped letter: allocations must stay the same.
+    const auto escaped = ordinary_fetch_allocations(R"(ordinar\u0079)");
+    REQUIRE(escaped == literal);
+    // An innocent string value containing the member name must not select ordered parsing either.
+    const auto long_name = ordinary_fetch_allocations("ordinary_ordinary_ordinary");
+    const auto member_name = ordinary_fetch_allocations("switchbackClusters_ordinary");
+    REQUIRE(member_name == long_name);
 }

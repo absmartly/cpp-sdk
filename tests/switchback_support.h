@@ -155,6 +155,7 @@ struct ContextTestAccess {
     static size_t retired_slots(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired.size() : 0;
     }
+    static int call_depth(const Context& context) { return context.call_depth_; }
     // Unit assignments dropped while a call was in progress.
     static size_t retired_assignments(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired_assignments.size() : 0;

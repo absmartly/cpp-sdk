@@ -1505,3 +1505,70 @@ TEST_CASE("Switchback: a cached read after a same-rules refresh stamps the rules
     REQUIRE(ContextTestAccess::rules_checked_this_load(*context, "exp_sb"));
     REQUIRE(context->pending() == 1);
 }
+
+// The observer runs only inside operator new, so it sees whether the returned JSON value is
+// copied under a call guard, without adding bookkeeping on production cached reads.
+extern void (*allocation_observer)();
+namespace {
+Context* observed_context = nullptr;
+int maximum_copy_depth = 0;
+void observe_copy_depth() {
+    maximum_copy_depth = std::max(maximum_copy_depth, ContextTestAccess::call_depth(*observed_context));
+}
+struct ObserveCopies {
+    explicit ObserveCopies(Context& context) {
+        observed_context = &context;
+        maximum_copy_depth = 0;
+        allocation_observer = &observe_copy_depth;
+    }
+    ~ObserveCopies() { allocation_observer = nullptr; observed_context = nullptr; }
+};
+}
+
+TEST_CASE("Switchback: cached variable reads copy their value outside the call guard", "[switchback][context][cost]") {
+    ClockScope clock(ANCHOR + 5);
+    auto unit = as_unit(switchback(2, HOUR));
+    unit.fullOnVariant = 1;
+    const std::string text(256, 'x');
+    unit.variants[1].config = json({{"sb.arm", text}}).dump();
+    for (bool loaded_switchback : {false, true}) {
+        INFO(loaded_switchback);
+        std::vector<ExperimentData> experiments{unit};
+        if (loaded_switchback) experiments.push_back(switchback(2, "other_sb", 2, HOUR));
+        auto context = create(data_of(experiments));
+        REQUIRE(context->variable_value("sb.arm", -1) == text);
+        json result;
+        {
+            ObserveCopies observe(*context);
+            for (int i = 0; i < 3; ++i) result = context->variable_value("sb.arm", -1);
+        }
+        REQUIRE(result == text);
+        REQUIRE(maximum_copy_depth == 0);
+    }
+}
+
+TEST_CASE("Switchback: the first unit exposure guards assignments when its logger loads the first switchback",
+          "[switchback][context][reentrancy]") {
+    ClockScope clock(ANCHOR + 5);
+    auto unit = as_unit(switchback(2, HOUR));
+    unit.fullOnVariant = 1;
+    auto logger = std::make_shared<ExposureLog>();
+    size_t parked = 0;
+    logger->on_exposure = [&](Context& context) {
+        context.refresh(data_of({switchback(2, HOUR)}));
+        parked = ContextTestAccess::retired_assignments(context);
+    };
+    auto context = create(data_of({unit}), units({{UNIT_TYPE, UID}}), logger);
+    REQUIRE_FALSE(ContextTestAccess::has_switchback_state(*context));
+    REQUIRE(context->treatment("exp_sb") == 1);
+    REQUIRE(parked == 1);
+    REQUIRE(ContextTestAccess::retired_assignments(*context) == 0);
+}
+
+TEST_CASE("Switchback: the released Assignment positional initializer still binds holdouts", "[switchback][compat]") {
+    auto pins = std::make_shared<const std::vector<HoldoutPin>>();
+    Assignment assignment{1, 2, 0, "store_id", 1, true, true, false, false, false, false,
+                          false, false, "", 0, false, {0, 1}, {}, false, 0, false, pins};
+    REQUIRE(assignment.holdouts == pins);
+    REQUIRE_FALSE(assignment.switchback);
+}

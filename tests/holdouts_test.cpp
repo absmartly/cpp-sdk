@@ -20,7 +20,11 @@ static std::atomic<long> g_allocations{0};
 // When positive, the allocation that brings it to zero throws (one-shot failure injection).
 static std::atomic<long> g_fail_after{0};
 
+// Test-only observation of work performed during a value copy (never used by production code).
+void (*allocation_observer)() = nullptr;
+
 void* operator new(std::size_t size) {
+    if (allocation_observer) allocation_observer();
     ++g_allocations;
     if (g_fail_after.load() > 0 && --g_fail_after == 0) throw std::bad_alloc();
     if (void* p = std::malloc(size ? size : 1)) return p;

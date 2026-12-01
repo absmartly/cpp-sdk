@@ -79,12 +79,11 @@ struct Assignment {
     bool has_variables = false;
     int attrs_seq = 0;
     bool suppressed = false;
-    // A switchback slot: exposed with the clock reading of the call that exposes it. Placed in
-    // padding, so the cached assignment keeps its 1.1.0 size.
-    bool switchback = false;
     // The holdouts covering the experiment when this was resolved, in id order;
     // null when there are none. Exposures fire from these, never re-resolved.
     std::shared_ptr<const std::vector<HoldoutPin>> holdouts;
+    // Appended after the released aggregate fields to preserve positional initializers.
+    bool switchback = false;
 };
 
 struct ExperimentIndex {

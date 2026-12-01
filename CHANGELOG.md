@@ -20,9 +20,13 @@
   rule, custom or full-on change). Holdouts never apply to a switchback, and
   it competes for a shared variable key like any other experiment. Payloads
   without switchbacks assign and publish exactly as in 1.1.0.
-- The SDK's client decodes a payload that has a cluster map, or any `\u`
-  escape (which could spell the `switchbackClusters` key), through
-  `ordered_json`.
+- The SDK's client preserves cluster-map order even when its member name is
+  Unicode-escaped. Ordinary payloads still use a single JSON parse.
+
+### Changed
+
+- `X-Agent` is now `absmartly-cpp-sdk/1.2.0`; update export/dashboard `agent`
+  filters that match the old exact `absmartly-cpp-sdk/1.1.0` value.
 
 ### Notes
 
