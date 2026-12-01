@@ -72,6 +72,8 @@ TEST_CASE("Client: X-Application-Version carries a configured whole-number versi
     REQUIRE(sent_version("  42\t") == "42");
     REQUIRE(sent_version("000123") == "000123");
     REQUIRE(sent_version("123456789012345678") == "123456789012345678");
+    REQUIRE(sent_version(" 123456789012345678 ") == "123456789012345678");
+    REQUIRE(sent_version("\v42\f") == "42");
 }
 
 TEST_CASE("Client: X-Application-Version falls back to 0 for a version the collector cannot read",
@@ -84,6 +86,8 @@ TEST_CASE("Client: X-Application-Version falls back to 0 for a version the colle
     REQUIRE(sent_version("1e3") == "0");
     REQUIRE(sent_version("1 2") == "0");
     REQUIRE(sent_version("v12") == "0");
+    REQUIRE(sent_version("1/2") == "0");
+    REQUIRE(sent_version("10:30") == "0");
     REQUIRE(sent_version("   ") == "0");
     REQUIRE(sent_version("\xd9\xa1") == "0"); // ARABIC-INDIC DIGIT ONE
 }
@@ -101,6 +105,9 @@ TEST_CASE("Client: ClientConfig keeps its 1.0.0 structured-binding and initializ
     REQUIRE(&c_environment == &config.environment);
     REQUIRE(environment == "env");
     REQUIRE(config.application_version.empty());
+    auto&& [rvalue_endpoint, r1, r2, rvalue_environment] = std::move(config);
+    REQUIRE(&rvalue_endpoint == &config.endpoint);
+    REQUIRE(&rvalue_environment == &config.environment);
     auto [moved_endpoint, m1, m2, m3] = std::move(config);
     REQUIRE(moved_endpoint == "https://e/v1");
 }
