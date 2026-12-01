@@ -82,21 +82,23 @@ struct ExperimentData {
     std::string holdoutType;
     // Switchback configuration (R33). randomizationType is "switchback" for a switchback and
     // "unit" or empty for a unit experiment. Instants and durations are epoch/duration
-    // milliseconds; the carryover and burn windows are analysis-only and never read.
-    std::string randomizationType;
+    // milliseconds; the carryover and burn windows are analysis-only and never read. Each has a
+    // default member initializer, so a 1.1.0 initializer listing every released member stays
+    // free of -Wmissing-field-initializers.
+    std::string randomizationType{};
     // Unit type name -> attribute path, as served. The order is semantic (the first linked unit
     // with a value serves), so it is kept as decoded: decode with nlohmann::ordered_json to keep
     // the served order, since nlohmann::json sorts object keys. Null when absent.
-    nlohmann::ordered_json switchbackClusters;
+    nlohmann::ordered_json switchbackClusters{};
     // Allowed cluster values; nullopt or empty admits every value.
-    std::optional<std::vector<std::string>> switchbackClusterValues;
-    std::optional<int64_t> switchbackStartAt;
-    std::optional<int64_t> switchbackPeriodMs;
-    std::optional<int64_t> switchbackCarryoverDurationMs;
-    std::optional<int64_t> switchbackBurnInDurationMs;
-    std::optional<int64_t> switchbackBurnOutDurationMs;
-    std::string switchbackDesignType;
-    std::string switchbackEstimand;
+    std::optional<std::vector<std::string>> switchbackClusterValues{};
+    std::optional<int64_t> switchbackStartAt{};
+    std::optional<int64_t> switchbackPeriodMs{};
+    std::optional<int64_t> switchbackCarryoverDurationMs{};
+    std::optional<int64_t> switchbackBurnInDurationMs{};
+    std::optional<int64_t> switchbackBurnOutDurationMs{};
+    std::string switchbackDesignType{};
+    std::string switchbackEstimand{};
 };
 
 namespace detail {

@@ -45,28 +45,28 @@
   for the current period (java-sdk keeps it until the period ends). The
   unit-experiment cache behaves as in 1.1.0.
 - 1.1.0 source keeps compiling: `ContextData`, `ExperimentData`, `Assignment`
-  and `ExperimentIndex` keep their released structured-binding shapes (1, 19,
-  22 and 4 elements), `Assignment` positional initializers still bind every
+  and `ExperimentIndex` keep their released structured-binding shapes (1, 19, 22
+  and 4 elements), `Assignment` positional initializers still bind every
   released member in order, and braced `from_json({...}, model)` calls still
   select the `nlohmann::json` overload (the `ordered_json` decoders are
   constrained templates). Reach the switchback fields by name. As in 1.1.0, a
-  type derived from one of these structs has no such shape: a structured
-  binding of it binds every member, so it gains a name per new field. The new fields grow
-  `ExperimentData` (384 to 608 bytes with GCC 15.2) and the `Context` layout;
-  rebuild everything that includes the SDK headers when upgrading.
-- Without a switchback in the payload, reads take the 1.1.0 code path; the
-  only addition on a cached read is one null check. Measured with GCC 15.2 on
+  type derived from one of these structs has no such shape: a structured binding
+  of it binds every member, so it gains a name per new field. The new fields
+  grow `ExperimentData` (384 to 608 bytes with GCC 15.2) and the `Context`
+  layout; rebuild everything that includes the SDK headers when upgrading.
+- Without a switchback in the payload, reads take the 1.1.0 code path; the only
+  addition on a cached read is one null check. Measured with GCC 15.2 on
   aarch64, Release, 50 experiments, median of 9 interleaved runs (1.1.0 vs
-  1.2.0): cached `treatment()` 51.7 vs 52.6 ns, cached `peek()` 51.0 vs
-  52.1 ns (51.5 vs 51.6 ns and 51.2 vs 51.6 ns with functions aligned to 64
-  bytes, so the difference is within code-placement noise), cached
-  `variable_value()` 71.0 vs 70.4 ns, first `treatment()` of an experiment
-  2,161 vs 2,189 ns, first `peek()` 298 vs 297 ns. Copying the larger
-  `ExperimentData` makes constructing a `Context` about 3% slower (83.9 to
-  86.5 us) and `refresh()` about 3% slower (81.3 to 83.5 us). Decoding an ordinary payload is slower too: converting 50 experiments from
-  `nlohmann::json` to `ContextData` takes 77.4 instead of 66.1 us (about 3.5 us
-  for the larger model, the rest for the two key lookups that skip the
-  switchback fields of an ordinary experiment).
+  1.2.0): cached `treatment()` 51.7 vs 52.6 ns, cached `peek()` 51.0 vs 52.1 ns
+  (51.5 vs 51.6 ns and 51.2 vs 51.6 ns with functions aligned to 64 bytes, so
+  the difference is within code-placement noise), cached `variable_value()` 71.0
+  vs 70.4 ns, first `treatment()` of an experiment 2,161 vs 2,189 ns, first
+  `peek()` 298 vs 297 ns. Copying the larger `ExperimentData` makes constructing
+  a `Context` about 3% slower (83.9 to 86.5 us) and `refresh()` about 3% slower
+  (81.3 to 83.5 us). Decoding an ordinary payload is slower too: converting 50
+  experiments from `nlohmann::json` to `ContextData` takes 77.4 instead of 66.1
+  us (about 3.5 us for the larger model, the rest for the two key lookups that
+  skip the switchback fields of an ordinary experiment).
 
 ## 1.1.0 (2026-12-01)
 

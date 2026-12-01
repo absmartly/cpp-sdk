@@ -41,6 +41,9 @@ target_compile_definitions(absmartly_tests PRIVATE ABSMARTLY_TEST_FIXTURES_DIR="
 add_library(absmartly_released_source_compat_check OBJECT released_source_compat_check.cpp)
 target_link_libraries(absmartly_released_source_compat_check PRIVATE absmartly-sdk)
 add_dependencies(absmartly_tests absmartly_released_source_compat_check)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(absmartly_released_source_compat_check PRIVATE -Wall -Wextra -Werror)
+endif()
 
 # Public headers stay clean under strict consumer warnings.
 add_library(absmartly_public_headers_check OBJECT public_headers_check.cpp)

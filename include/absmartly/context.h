@@ -94,7 +94,7 @@ struct ExperimentIndex {
     nlohmann::json assignment_rules;
     std::vector<const HoldoutData*> holdouts; // Sorted by id, unique; non-owning, like data.
     // Switchback metadata is computed once per data load, preserving cluster order.
-    std::shared_ptr<internal::SwitchbackIndex> switchback;
+    std::shared_ptr<internal::SwitchbackIndex> switchback{};
 };
 
 namespace detail {

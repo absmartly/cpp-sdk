@@ -31,6 +31,15 @@ static_assert(std::tuple_size_v<absmartly::ContextData> == 1);
     return a.id == 1 && !a.holdouts;
 }
 
+// Every member 1.1.0 had, listed positionally: built with -Wextra -Werror, so a new member
+// without a default initializer fails as -Wmissing-field-initializers.
+[[maybe_unused]] bool released_full_initializers() {
+    absmartly::ExperimentData e{1, "n", "u", 1, 0, 0, {0.5, 0.5}, false, 0, 0, {0, 1}, 0, nullptr, {}, false, {},
+                                "a", "p", "", {}, ""};
+    absmartly::ExperimentIndex x{nullptr, {}, nullptr, {}};
+    return e.id == 1 && !x.data;
+}
+
 [[maybe_unused]] bool released_experiment_index_bindings() {
     absmartly::ExperimentIndex x;
     auto& [data, variables, assignment_rules, holdouts] = x;
