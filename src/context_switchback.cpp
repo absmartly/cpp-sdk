@@ -101,8 +101,6 @@ int Context::switchback_treatment(const std::string& experiment_name) {
 }
 
 Assignment& Context::get_or_create_assignment(const std::string& experiment_name, std::optional<int64_t>& now) {
-    // No switchback ever loaded: exactly the unit path, with its single name lookup.
-    if (!switchbacks_) return get_or_create_assignment(experiment_name);
     const auto it = index_.find(experiment_name);
     return get_or_create_assignment(experiment_name, it != index_.end() ? &it->second : nullptr, now);
 }

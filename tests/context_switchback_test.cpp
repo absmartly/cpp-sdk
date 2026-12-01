@@ -1247,6 +1247,55 @@ TEST_CASE("Switchback: an exposed override without a linked unit survives set_un
     REQUIRE(context->pending() == 1);
 }
 
+TEST_CASE("Switchback: changing the override re-resolves the cached slot", "[switchback][context][override]") {
+    ClockScope clock(ANCHOR + 5);
+    auto context = create(data_of({switchback(3, HOUR)}));
+    context->set_override("exp_sb", 1);
+    REQUIRE(context->treatment("exp_sb") == 1);
+    context->set_override("exp_sb", 2);
+    REQUIRE(context->peek("exp_sb") == 2);
+    REQUIRE(context->treatment("exp_sb") == 2);
+    REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 1, ANCHOR + 5, OVERRIDDEN),
+                                               store_exposure(1, "exp_sb", 2, ANCHOR + 5, OVERRIDDEN)}));
+}
+
+TEST_CASE("Switchback: an override is recorded under the serving unit, not the first linked type",
+          "[switchback][context][override]") {
+    ClockScope clock(ANCHOR + 5);
+    auto experiment = switchback(2, HOUR);
+    // user_id is linked first but not set, so store_id serves.
+    experiment.switchbackClusters = clusters({{"user_id", "ucity"}, {UNIT_TYPE, CLUSTER_PATH}});
+    SECTION("with the serving unit set") {
+        auto context = create(data_of({experiment}));
+        context->set_override("exp_sb", 1);
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 1, ANCHOR + 5, OVERRIDDEN)}));
+    }
+    SECTION("an unexposed override read before any linked unit is resolved again once one is set") {
+        auto context = create(data_of({experiment}), ContextConfig{});
+        context->set_override("exp_sb", 1);
+        REQUIRE(context->peek("exp_sb") == 1);
+        context->set_unit(UNIT_TYPE, UID);
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 1, ANCHOR + 5, OVERRIDDEN)}));
+    }
+}
+
+TEST_CASE("Switchback: a variable read resolves every switchback candidate at one clock reading",
+          "[switchback][context][exposure]") {
+    // The cluster attribute is set before the earlier reading, so both readings see it.
+    ClockScope clock(ANCHOR + 5);
+    // The lower id has no linked unit set, so it is visited first and gives way to exp_sb.
+    auto unlinked = switchback(0, "exp_unlinked", 2, HOUR);
+    unlinked.switchbackClusters = clusters({{"user_id", "ucity"}});
+    auto context = create(data_of({unlinked, switchback(2, HOUR)}));
+    TestClock::now = ANCHOR + HOUR;
+    // Only the call's first read sees the last millisecond of period 0.
+    TestClock::next_read = ANCHOR + HOUR - 1;
+    REQUIRE(context->variable_value("sb.arm", -1) == EXPECTED_2_ARMS[0]);
+    REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", EXPECTED_2_ARMS[0], ANCHOR + HOUR - 1)}));
+}
+
 TEST_CASE("Switchback: a full-on refresh in the same period applies", "[switchback][context][refresh]") {
     ClockScope clock(ANCHOR + 5);
     auto context = create(data_of({switchback(2, HOUR)}));
@@ -1448,6 +1497,8 @@ TEST_CASE("Switchback: a cached read after a same-rules refresh stamps the rules
     experiment.assignmentRules = ASSIGN_VARIANT_1;
     auto context = create(data_of({experiment}));
     REQUIRE(context->treatment("exp_sb") == 1);
+    // A new slot is stamped against the load it was resolved under.
+    REQUIRE(ContextTestAccess::rules_checked_this_load(*context, "exp_sb"));
     context->refresh(data_of({experiment}));
     REQUIRE_FALSE(ContextTestAccess::rules_checked_this_load(*context, "exp_sb"));
     REQUIRE(context->treatment("exp_sb") == 1);

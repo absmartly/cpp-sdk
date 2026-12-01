@@ -1181,6 +1181,10 @@ TEST_CASE("Switchback parity: every attribute path case served as a cluster path
 TEST_CASE("Switchback parity: repeated attribute names resolve to the latest, matched trimmed", "[switchback][parity]") {
     require_eligible(serve(parity_experiment(clusters({{STORE, "cluster"}})), {{STORE, "s1"}}, attrs({{" cluster ", "Porto"}})),
                      STORE, "Porto");
+    // Java's String.trim(): every character up to U+0020, not only spaces.
+    require_eligible(serve(parity_experiment(clusters({{STORE, "cluster"}})), {{STORE, "s1"}},
+                           attrs({{"\tcluster\n", "Porto"}})),
+                     STORE, "Porto");
     ClockScope clock(ANCHOR);
     auto log = std::make_shared<ExposureLog>();
     Context context(units({{STORE, "s1"}}), data_of({parity_experiment(clusters({{STORE, "cluster"}}))}), log);
