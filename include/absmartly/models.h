@@ -7,6 +7,7 @@
 #include <vector>
 #include <map>
 #include <optional>
+#include <type_traits>
 #include <cstdint>
 #include <tuple>
 #include <utility>
@@ -432,7 +433,10 @@ inline void from_json(const nlohmann::json& j, ExperimentData& e) {
 }
 
 // Keeps switchbackClusters in its served order; otherwise identical to the nlohmann::json decode.
-inline void from_json(const nlohmann::ordered_json& j, ExperimentData& e) {
+// A template, so a braced from_json({...}, model) still selects only the released json overload.
+template <typename OrderedJson,
+          std::enable_if_t<std::is_same_v<OrderedJson, nlohmann::ordered_json>, int> = 0>
+void from_json(const OrderedJson& j, ExperimentData& e) {
     from_json(nlohmann::json(j), e);
     if (j.is_object()) {
         const auto it = j.find("switchbackClusters");
@@ -567,7 +571,10 @@ inline void from_json(const nlohmann::json& j, ContextData& c) {
 
 // Decoding from nlohmann::ordered_json keeps each switchbackClusters map in its served order; a
 // nlohmann::json decode sorts it by unit type name. Everything else decodes the same.
-inline void from_json(const nlohmann::ordered_json& j, ContextData& c) {
+// A template, so a braced from_json({...}, model) still selects only the released json overload.
+template <typename OrderedJson,
+          std::enable_if_t<std::is_same_v<OrderedJson, nlohmann::ordered_json>, int> = 0>
+void from_json(const OrderedJson& j, ContextData& c) {
     from_json(nlohmann::json(j), c);
     const auto& experiments = j.at("experiments");
     for (size_t i = 0; i < c.experiments.size() && i < experiments.size(); ++i) {

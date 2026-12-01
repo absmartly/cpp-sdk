@@ -71,8 +71,9 @@ same major version; it is not a binary-compatibility guarantee. Public types
 such as `ContextData`, `ExperimentData` and `Context` gain fields in 1.1.0 and 1.2.0.
 Existing positional initializers remain valid, and `ContextData` and
 `ExperimentData` keep their 1.0.0 structured-binding shapes (`auto&
-[experiments] = data`, and the 19 released `ExperimentData` members); access
-the new holdout fields by name. The binary layout changes, so rebuild
+[experiments] = data`, and the 19 released `ExperimentData` members), and
+`Assignment` and `ExperimentIndex` keep their 1.1.0 shapes (22 and 4 members); access
+the new holdout and switchback fields by name. The binary layout changes, so rebuild
 your application and every library that includes the SDK headers against the
 SDK version you link. Do not mix objects compiled against different SDK versions.
 

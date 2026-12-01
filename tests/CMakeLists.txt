@@ -35,6 +35,12 @@ include(Catch)
 catch_discover_tests(absmartly_tests)
 target_compile_definitions(absmartly_tests PRIVATE ABSMARTLY_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
+# Released 1.1.0 consumer source shapes (structured bindings, positional initializers, braced
+# from_json calls) must keep compiling.
+add_library(absmartly_released_source_compat_check OBJECT released_source_compat_check.cpp)
+target_link_libraries(absmartly_released_source_compat_check PRIVATE absmartly-sdk)
+add_dependencies(absmartly_tests absmartly_released_source_compat_check)
+
 # Public headers stay clean under strict consumer warnings.
 add_library(absmartly_public_headers_check OBJECT public_headers_check.cpp)
 target_link_libraries(absmartly_public_headers_check PRIVATE absmartly-sdk)

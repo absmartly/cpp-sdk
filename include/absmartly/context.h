@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include <map>
 #include <set>
+#include <tuple>
 #include <vector>
 #include <string>
 #include <memory>
@@ -95,6 +96,96 @@ struct ExperimentIndex {
     // Switchback metadata is computed once per data load, preserving cluster order.
     std::shared_ptr<internal::SwitchbackIndex> switchback;
 };
+
+namespace detail {
+// The 22 members Assignment had in 1.1.0, in order, for its structured bindings.
+template <std::size_t I, typename V>
+decltype(auto) assignment_member(V& v) noexcept {
+    static_assert(I < 22, "Assignment has 22 structured-binding elements");
+    if constexpr (I == 0) {
+        return (v.id);
+    } else if constexpr (I == 1) {
+        return (v.iteration);
+    } else if constexpr (I == 2) {
+        return (v.full_on_variant);
+    } else if constexpr (I == 3) {
+        return (v.unit_type);
+    } else if constexpr (I == 4) {
+        return (v.variant);
+    } else if constexpr (I == 5) {
+        return (v.assigned);
+    } else if constexpr (I == 6) {
+        return (v.eligible);
+    } else if constexpr (I == 7) {
+        return (v.overridden);
+    } else if constexpr (I == 8) {
+        return (v.full_on);
+    } else if constexpr (I == 9) {
+        return (v.custom);
+    } else if constexpr (I == 10) {
+        return (v.audience_mismatch);
+    } else if constexpr (I == 11) {
+        return (v.rule_override);
+    } else if constexpr (I == 12) {
+        return (v.rule_missing_unit);
+    } else if constexpr (I == 13) {
+        return (v.rule_key);
+    } else if constexpr (I == 14) {
+        return (v.rule_data_seq);
+    } else if constexpr (I == 15) {
+        return (v.exposed);
+    } else if constexpr (I == 16) {
+        return (v.traffic_split);
+    } else if constexpr (I == 17) {
+        return (v.variables);
+    } else if constexpr (I == 18) {
+        return (v.has_variables);
+    } else if constexpr (I == 19) {
+        return (v.attrs_seq);
+    } else if constexpr (I == 20) {
+        return (v.suppressed);
+    } else if constexpr (I == 21) {
+        return (v.holdouts);
+    }
+}
+} // namespace detail
+
+// Keep the 22-element structured-binding shape published in 1.1.0; later members are reached by name.
+template <std::size_t I>
+decltype(auto) get(Assignment& v) noexcept { return detail::assignment_member<I>(v); }
+template <std::size_t I>
+decltype(auto) get(const Assignment& v) noexcept { return detail::assignment_member<I>(v); }
+template <std::size_t I>
+decltype(auto) get(Assignment&& v) noexcept { return std::move(detail::assignment_member<I>(v)); }
+template <std::size_t I>
+decltype(auto) get(const Assignment&& v) noexcept { return std::move(detail::assignment_member<I>(v)); }
+
+namespace detail {
+// The 4 members ExperimentIndex had in 1.1.0, in order, for its structured bindings.
+template <std::size_t I, typename V>
+decltype(auto) experiment_index_member(V& v) noexcept {
+    static_assert(I < 4, "ExperimentIndex has 4 structured-binding elements");
+    if constexpr (I == 0) {
+        return (v.data);
+    } else if constexpr (I == 1) {
+        return (v.variables);
+    } else if constexpr (I == 2) {
+        return (v.assignment_rules);
+    } else if constexpr (I == 3) {
+        return (v.holdouts);
+    }
+}
+} // namespace detail
+
+// Keep the 4-element structured-binding shape published in 1.1.0; later members are reached by name.
+template <std::size_t I>
+decltype(auto) get(ExperimentIndex& v) noexcept { return detail::experiment_index_member<I>(v); }
+template <std::size_t I>
+decltype(auto) get(const ExperimentIndex& v) noexcept { return detail::experiment_index_member<I>(v); }
+template <std::size_t I>
+decltype(auto) get(ExperimentIndex&& v) noexcept { return std::move(detail::experiment_index_member<I>(v)); }
+template <std::size_t I>
+decltype(auto) get(const ExperimentIndex&& v) noexcept { return std::move(detail::experiment_index_member<I>(v)); }
 
 struct RuleResolution {
     int variant = 0;
@@ -291,3 +382,18 @@ private:
 };
 
 } // namespace absmartly
+
+namespace std {
+template <>
+struct tuple_size<absmartly::Assignment> : integral_constant<size_t, 22> {};
+template <size_t I>
+struct tuple_element<I, absmartly::Assignment> {
+    using type = remove_reference_t<decltype(absmartly::get<I>(declval<absmartly::Assignment&>()))>;
+};
+template <>
+struct tuple_size<absmartly::ExperimentIndex> : integral_constant<size_t, 4> {};
+template <size_t I>
+struct tuple_element<I, absmartly::ExperimentIndex> {
+    using type = remove_reference_t<decltype(absmartly::get<I>(declval<absmartly::ExperimentIndex&>()))>;
+};
+} // namespace std

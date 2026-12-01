@@ -153,3 +153,23 @@ TEST_CASE("Switchback client: ordinary escaped strings do not build a second DOM
     const auto member_name = ordinary_fetch_allocations("switchbackClusters_ordinary");
     REQUIRE(member_name == long_name);
 }
+
+TEST_CASE("Switchback client: a non-object cluster map does not select the ordered decode", "[switchback][client][cost]") {
+    const auto fetch = [](const char* member, const char* value) {
+        Client client(config(), std::make_shared<PayloadHTTPClient>(
+            std::string(R"({"experiments":[{"id":1,"name":"ordinary","unitType":"u","iteration":1,"seedHi":0,)"
+                        R"("seedLo":0,")") + member + R"(":)" + value + "}]}"));
+        fetch_allocations = 0;
+        allocation_observer = &count_fetch_allocation;
+        const auto data = client.get_context_data().get();
+        allocation_observer = nullptr;
+        REQUIRE(data.experiments.at(0).switchbackClusters.is_null());
+        return fetch_allocations.load();
+    };
+    // A same-length unknown member parses identically on the single-parse route, so equal counts
+    // show the real but non-object member did not trigger the ordered reparse.
+    for (const char* value : {"null", R"("x")", "[]", "7"}) {
+        INFO(value);
+        REQUIRE(fetch("switchbackClusters", value) == fetch("switchbackClusterz", value));
+    }
+}

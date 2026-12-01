@@ -44,8 +44,12 @@
 - A refresh that changes only `audienceStrict` re-resolves a cached switchback
   for the current period (java-sdk keeps it until the period ends). The
   unit-experiment cache behaves as in 1.1.0.
-- `ContextData` and `ExperimentData` keep their 1.0.0 structured-binding shapes
-  (1 and 19 elements); reach the switchback fields by name. The new fields grow
+- 1.1.0 source keeps compiling: `ContextData`, `ExperimentData`, `Assignment`
+  and `ExperimentIndex` keep their released structured-binding shapes (1, 19,
+  22 and 4 elements), `Assignment` positional initializers still bind every
+  released member in order, and braced `from_json({...}, model)` calls still
+  select the `nlohmann::json` overload (the `ordered_json` decoders are
+  constrained templates). Reach the switchback fields by name. The new fields grow
   `ExperimentData` (384 to 608 bytes with GCC 15.2) and the `Context` layout;
   rebuild everything that includes the SDK headers when upgrading.
 - Without a switchback in the payload, reads take the 1.1.0 code path; the
