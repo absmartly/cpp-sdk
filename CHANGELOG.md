@@ -33,7 +33,8 @@
 - A JSON integer attribute value keys a switchback cluster by its decimal text,
   and every floating-point value (`3.0` included) gives no cluster, as in
   java-sdk and the Collector. Since `nlohmann::json` keeps `3` and `3.0` apart,
-  no rounding applies here (unlike javascript-sdk, which cannot tell them apart).
+  no rounding applies here (unlike javascript-sdk, which cannot tell them
+  apart).
 - A switchback exposure is stamped with the clock reading of the call that
   exposes it, which is also the reading that chose its period, as in java-sdk;
   unit experiments are still stamped when the exposure is queued.
