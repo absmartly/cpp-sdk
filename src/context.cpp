@@ -292,18 +292,19 @@ void Context::set_custom_assignments(const std::map<std::string, int>& assignmen
 int Context::treatment(const std::string& experiment_name) {
     check_ready(true);
 
-    const auto exp_it = index_.find(experiment_name);
     std::optional<int64_t> now;
-    auto& assignment =
-        get_or_create_assignment(experiment_name, exp_it != index_.end() ? &exp_it->second : nullptr, now);
-    if (assignment.exposed) {
-        return assignment.variant;
+    auto& assignment = get_or_create_assignment(experiment_name, now);
+    // Read before the exposure logger runs: it may refresh or override, replacing this entry.
+    const int variant = assignment.variant;
+
+    if (!assignment.exposed) {
+        // Only an exposure runs the event logger, which may call back in and drop state.
+        const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
+        assignment.exposed = true;
+        trigger_exposures(experiment_name, assignment, now);
     }
-    // Only an exposure runs the event logger, which may call back in and drop state.
-    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
-    assignment.exposed = true;
-    trigger_exposures(experiment_name, assignment, now);
-    return assignment.variant;
+
+    return variant;
 }
 
 int Context::peek(const std::string& experiment_name) {
@@ -314,132 +315,89 @@ int Context::peek(const std::string& experiment_name) {
     return assignment.variant;
 }
 
+// The candidates for a key are the experiments whose variants define it, by id ascending. The
+// first one the unit is in (assigned, overridden or rule-assigned) wins, and only it is exposed:
+// a candidate that was checked but lost was never seen by the user. If the winner's variant does
+// not define the key the caller default applies; later candidates are not tried, or the arm the
+// unit got would decide which experiment it is counted in. With no winner, the first held-out
+// candidate supplies its control value. Each candidate visited queues its holdouts' exposures
+// into holdout_events (null for peek). Matches the Java SDK's Context.getVariableAssignment; a
+// switchback competes the same way, at the call's one clock reading.
+std::pair<const std::string*, Assignment*> Context::variable_assignment(const std::string& key,
+                                                                        std::vector<nlohmann::json>* holdout_events,
+                                                                        std::optional<int64_t>& now) {
+    auto var_it = index_variables_.find(key);
+    if (var_it == index_variables_.end()) {
+        return {nullptr, nullptr};
+    }
+
+    std::pair<const std::string*, Assignment*> suppressed_fallback{nullptr, nullptr};
+    for (const auto* experiment_index : var_it->second) {
+        const std::string& experiment_name = experiment_index->data->name;
+        auto& assignment = get_or_create_assignment(experiment_name, experiment_index, now);
+        if (holdout_events != nullptr && assignment.holdouts) {
+            enqueue_holdout_exposures(*assignment.holdouts, *holdout_events);
+        }
+        if (assignment.assigned || assignment.overridden || assignment.rule_override) {
+            return {&experiment_name, &assignment};
+        }
+        if (assignment.suppressed && suppressed_fallback.second == nullptr) {
+            suppressed_fallback = {&experiment_name, &assignment};
+        }
+    }
+
+    return suppressed_fallback;
+}
+
 nlohmann::json Context::variable_value(const std::string& key, const nlohmann::json& default_value) {
     check_ready(true);
 
-    auto var_it = index_variables_.find(key);
-    if (var_it == index_variables_.end()) {
+    // No event logger runs until every exposure of this read is queued, so a logger that
+    // refreshes or finalizes cannot change the walk or leave part of the read unpublished.
+    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
+    std::vector<nlohmann::json> events;
+    std::optional<int64_t> now;
+    auto [experiment_name, assignment] = variable_assignment(key, &events, now);
+    if (assignment == nullptr) {
+        for (const auto& event : events) {
+            emit_event("exposure", event);
+        }
         return default_value;
     }
-    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
 
-    // A held-out unit reads the control value, not the caller's default, when nothing
-    // else wins. The first suppressed candidate is kept even if it lacks the key, so a
-    // later one cannot win (javascript-sdk _resolveVariableValue).
-    bool has_suppressed_fallback = false;
-    std::optional<nlohmann::json> suppressed_fallback;
+    auto value_it = assignment->variables.find(key);
+    nlohmann::json value = value_it != assignment->variables.end() ? value_it->second : default_value;
 
-    // An exposure runs the event logger, which may refresh the context and replace the
-    // index walked here. Before the first exposure the remaining candidates' names are
-    // captured, and the walk goes on over them, resolved against the live data, as JS
-    // walks the candidate list it started with. Cached reads expose nothing and copy
-    // nothing.
-    const auto& candidates = var_it->second;
-    std::vector<std::string> remaining;
-    bool captured = false;
-    size_t next = 0;
-
-    std::optional<int64_t> now;
-    for (size_t i = 0;; ++i) {
-        const std::string* name = nullptr;
-        if (!captured) {
-            if (i >= candidates.size()) break;
-            name = &candidates[i]->data->name;
-        } else {
-            if (next >= remaining.size()) break;
-            name = &remaining[next++];
-        }
-
-        auto& assignment = captured ? get_or_create_assignment(*name, now)
-                                    : get_or_create_assignment(*name, candidates[i], now);
-
-        // A switchback that wins the key (assigned, overridden or rule-won) is selected before
-        // its config is read, as in java-sdk, even when its variant has no config slot; one that
-        // is not assigned (a strict audience mismatch) gives way without an exposure.
-        const bool switchback_winner = assignment.switchback &&
-            (assignment.assigned || assignment.overridden || assignment.rule_override);
-        if (assignment.has_variables || switchback_winner) {
-            if (!assignment.exposed && (!assignment.switchback || switchback_winner)) {
-                if (!captured) {
-                    // The current name is copied too, since a refresh may free the index
-                    // entry that owns it; the walk resumes after it.
-                    remaining.reserve(candidates.size() - i);
-                    for (size_t k = i; k < candidates.size(); ++k) {
-                        remaining.push_back(candidates[k]->data->name);
-                    }
-                    name = &remaining.front();
-                    next = 1;
-                    captured = true;
-                }
-                assignment.exposed = true;
-                trigger_exposures(*name, assignment, now);
+    if (!assignment->exposed) {
+        assignment->exposed = true;
+        // A held-out winner publishes no exposure of its own; its holdouts were queued above.
+        if (!assignment->suppressed || assignment->overridden || assignment->rule_override) {
+            if (events.empty()) {
+                // No holdout exposures: no batch, as in 1.0.1.
+                queue_exposure(*experiment_name, *assignment, now);
+                return value;
             }
-
-            if (assignment.assigned || assignment.overridden || assignment.rule_override) {
-                const auto value = assignment.variables.find(key);
-                if (value != assignment.variables.end()) return value->second;
-                // Unit experiments keep the existing C++ fallthrough.
-                if (assignment.switchback) return default_value;
-            }
-
-            if (assignment.suppressed && !assignment.overridden && !assignment.rule_override &&
-                !has_suppressed_fallback) {
-                has_suppressed_fallback = true;
-                auto it = assignment.variables.find(key);
-                if (it != assignment.variables.end()) {
-                    suppressed_fallback = it->second;
-                }
-            }
+            events.push_back(enqueue_exposure(*experiment_name, *assignment, exposure_time(*assignment, now)));
         }
     }
 
-    if (suppressed_fallback.has_value()) {
-        return *suppressed_fallback;
+    for (const auto& event : events) {
+        emit_event("exposure", event);
     }
-
-    return default_value;
+    return value;
 }
 
 nlohmann::json Context::peek_variable_value(const std::string& key, const nlohmann::json& default_value) {
     check_ready(true);
 
-    auto var_it = index_variables_.find(key);
-    if (var_it == index_variables_.end()) {
+    std::optional<int64_t> now;
+    const auto* assignment = variable_assignment(key, nullptr, now).second;
+    if (assignment == nullptr) {
         return default_value;
     }
 
-    const std::map<std::string, nlohmann::json>* suppressed_fallback = nullptr;
-
-    std::optional<int64_t> now;
-    for (const auto* experiment_index : var_it->second) {
-        const std::string& experiment_name = experiment_index->data->name;
-        auto& assignment = get_or_create_assignment(experiment_name, experiment_index, now);
-        const bool switchback_winner = assignment.switchback &&
-            (assignment.assigned || assignment.overridden || assignment.rule_override);
-
-        if (assignment.has_variables || switchback_winner) {
-            if (assignment.assigned || assignment.overridden || assignment.rule_override) {
-                const auto value = assignment.variables.find(key);
-                if (value != assignment.variables.end()) return value->second;
-                // Unit experiments keep the existing C++ fallthrough.
-                if (assignment.switchback) return default_value;
-            }
-
-            if (assignment.suppressed && !assignment.overridden && !assignment.rule_override &&
-                suppressed_fallback == nullptr) {
-                suppressed_fallback = &assignment.variables;
-            }
-        }
-    }
-
-    if (suppressed_fallback != nullptr) {
-        auto it = suppressed_fallback->find(key);
-        if (it != suppressed_fallback->end()) {
-            return it->second;
-        }
-    }
-
-    return default_value;
+    auto value_it = assignment->variables.find(key);
+    return value_it != assignment->variables.end() ? value_it->second : default_value;
 }
 
 std::map<std::string, std::vector<std::string>> Context::variable_keys() {
@@ -687,10 +645,51 @@ void Context::refresh(const ContextData& new_data) {
     // Cached assignments are kept (sticky): get_or_create_assignment() decides
     // per experiment whether a cached one is still valid against the new data.
     // An override stays valid while its variant is unchanged, as in JS.
-    data_ = new_data;
+    // An override cached while its experiment was not loaded holds no experiment data, so when
+    // the experiment arrives it is dropped and the next read binds it to that data. One already
+    // bound to the same experiment data is kept, so it is not exposed again.
+    std::vector<std::string> unloaded_overrides;
+    for (const auto& [name, assignment] : assignments_) {
+        if (assignment.overridden && index_.count(name) == 0) {
+            unloaded_overrides.push_back(name);
+        }
+    }
+
+    // The payload is copied and indexed before anything is installed, so a failure (bad_alloc)
+    // leaves the installed data and its index untouched. new_data may be data() itself.
+    ContextData installed = new_data;
+    std::map<std::string, ExperimentIndex> index;
+    std::map<std::string, std::vector<const ExperimentIndex*>> index_variables;
+    std::vector<nlohmann::json> errors;
+    index_data(installed, index, index_variables, errors);
+    index_switchbacks(index);
+    // Moving keeps the element addresses the new index points to.
+    data_ = std::move(installed);
+    index_ = std::move(index);
+    index_variables_ = std::move(index_variables);
+    ++data_seq_;
+
+    for (const auto& name : unloaded_overrides) {
+        auto exp_it = index_.find(name);
+        if (exp_it == index_.end()) {
+            continue;
+        }
+        const auto& existing = assignments_[name];
+        const auto& exp_data = *exp_it->second.data;
+        bool variant_has_variables = existing.variant >= 0 &&
+            static_cast<size_t>(existing.variant) < exp_it->second.variables.size();
+        if (existing.id != exp_data.id || existing.unit_type != exp_data.unitType ||
+            existing.iteration != exp_data.iteration || existing.has_variables != variant_has_variables) {
+            assignments_.erase(name);
+        }
+    }
+    retire_replaced_switchbacks();
     hashes_.clear();
     assigners_.clear();
-    build_index();
+
+    for (const auto& error : errors) {
+        emit_event("error", error);
+    }
 
     nlohmann::json refresh_data;
     nlohmann::json refresh_exps = nlohmann::json::array();
@@ -704,6 +703,12 @@ void Context::refresh(const ContextData& new_data) {
 Assignment& Context::get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment) {
     bool has_custom = cassignments_.count(experiment_name) > 0;
     bool has_override = overrides_.count(experiment_name) > 0;
+    if (experiment == nullptr) {
+        auto exp_it = index_.find(experiment_name);
+        experiment = (exp_it != index_.end()) ? &exp_it->second : nullptr;
+    } else {
+        ++index_reuses_;
+    }
 
     auto ass_it = assignments_.find(experiment_name);
     if (ass_it != assignments_.end()) {
@@ -723,8 +728,10 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
             // A suppressed assignment is forced to variant 0 and a matching rule wins over a
             // custom assignment, so a custom mismatch is not staleness for either; treating it
             // as stale rebuilt the assignment (and re-queued its exposure) on every call.
+            // Coverage changes only with the data: an assignment already validated against this
+            // data load (rule_data_seq) skips the holdout comparison.
             if (experiment_matches(*experiment->data, existing) &&
-                holdouts_match(*experiment, existing) &&
+                (existing.rule_data_seq == data_seq_ || holdouts_match(*experiment, existing)) &&
                 rule_matches(*experiment, existing) &&
                 audience_matches(*experiment->data, existing)) {
                 // Both checks ran against the current attributes; advance the sequence
@@ -873,9 +880,7 @@ void Context::trigger_exposures(const std::string& experiment_name, const Assign
     const bool own = !assignment.suppressed || assignment.overridden || assignment.rule_override;
     if (!assignment.holdouts) {
         if (own) {
-            // Switchbacks use the reading that chose the period; units read at enqueue time.
-            emit_event("exposure", enqueue_exposure(experiment_name, assignment,
-                       assignment.switchback && now ? *now : now_millis()));
+            queue_exposure(experiment_name, assignment, now);
         }
         return;
     }
@@ -895,9 +900,17 @@ void Context::trigger_exposures(const std::string& experiment_name, const Assign
         events.push_back(enqueue_exposure(experiment_name, assignment));
     }
 
-    // The pins from the decision, not a live re-resolution, so a refresh between the
-    // decision and here cannot publish a holdout exposure from another iteration.
-    for (const auto& pin : *holdouts) {
+    enqueue_holdout_exposures(*holdouts, events);
+
+    for (const auto& event : events) {
+        emit_event("exposure", event);
+    }
+}
+
+// The pins from the decision, not a live re-resolution, so a refresh between the decision and
+// here cannot publish a holdout exposure from another iteration.
+void Context::enqueue_holdout_exposures(const std::vector<HoldoutPin>& holdouts, std::vector<nlohmann::json>& events) {
+    for (const auto& pin : holdouts) {
         if (pin.assignment && !pin.assignment->exposed) {
             pin.assignment->exposed = true;
             Assignment exposed;
@@ -908,10 +921,6 @@ void Context::trigger_exposures(const std::string& experiment_name, const Assign
             exposed.eligible = true;
             events.push_back(enqueue_exposure(pin.name, exposed));
         }
-    }
-
-    for (const auto& event : events) {
-        emit_event("exposure", event);
     }
 }
 
@@ -943,7 +952,7 @@ std::shared_ptr<HoldoutAssignment> Context::get_holdout_assignment(const Holdout
     assignment->id = holdout.id;
     assignment->iteration = holdout.iteration;
     assignment->unit_type = unit_type;
-    assignment->variant = assigner_it->second.assign(holdout.split, holdout.seedHi, holdout.seedLo);
+    assignment->variant = assigner_it->second.assign_holdout(holdout.split, holdout.seedHi, holdout.seedLo);
     assignment->arm_count = holdout.split.size();
     holdout_assignments_[std::move(key)] = assignment;
     return assignment;
@@ -951,7 +960,10 @@ std::shared_ptr<HoldoutAssignment> Context::get_holdout_assignment(const Holdout
 
 bool Context::holdouts_match(const ExperimentIndex& experiment, const Assignment& assignment) {
     // (id, iteration) only: a seed, split or name edit must not force a second exposure.
-    const size_t pinned = assignment.holdouts ? assignment.holdouts->size() : 0;
+    if (!assignment.holdouts) {
+        return experiment.holdouts.empty();
+    }
+    const size_t pinned = assignment.holdouts->size();
     if (experiment.holdouts.size() != pinned) {
         return false;
     }
@@ -962,6 +974,16 @@ bool Context::holdouts_match(const ExperimentIndex& experiment, const Assignment
         }
     }
     return true;
+}
+
+void Context::queue_exposure(const std::string& experiment_name, const Assignment& assignment,
+                             const std::optional<int64_t>& now) {
+    emit_event("exposure", enqueue_exposure(experiment_name, assignment, exposure_time(assignment, now)));
+}
+
+// A switchback is stamped with the reading that chose its period; a unit experiment when queued.
+int64_t Context::exposure_time(const Assignment& assignment, const std::optional<int64_t>& now) {
+    return assignment.switchback && now ? *now : now_millis();
 }
 
 nlohmann::json Context::enqueue_exposure(const std::string& experiment_name, const Assignment& assignment) {
@@ -995,36 +1017,26 @@ nlohmann::json Context::enqueue_exposure(const std::string& experiment_name, con
     return exposure_data;
 }
 
-void Context::build_index() {
-    // The switchback definitions being replaced, so an unchanged one keeps its slots.
-    std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>> previous;
-    if (switchbacks_) {
-        for (const auto& [name, entry] : index_) {
-            if (entry.switchback) previous.emplace(name, entry.switchback);
-        }
-    }
-    // Logged once the new index is complete: an error logger may read the context.
-    std::vector<nlohmann::json> parse_errors;
-    ++data_seq_;
-    index_.clear();
-    index_variables_.clear();
-    holdouts_by_id_.clear();
+void Context::index_data(const ContextData& data, std::map<std::string, ExperimentIndex>& index,
+                         std::map<std::string, std::vector<const ExperimentIndex*>>& index_variables,
+                         std::vector<nlohmann::json>& errors) {
+    std::map<int, const HoldoutData*> holdouts_by_id;
 
     // A holdout without a split cannot be assigned, so it covers nothing.
-    for (const auto& holdout : data_.holdouts) {
+    for (const auto& holdout : data.holdouts) {
         if (!holdout.split.empty()) {
-            holdouts_by_id_[holdout.id] = &holdout;
+            holdouts_by_id[holdout.id] = &holdout;
         }
     }
 
-    for (const auto& exp : data_.experiments) {
+    for (const auto& exp : data.experiments) {
         ExperimentIndex entry;
         entry.data = &exp;
 
         // Dangling ids are ignored and duplicates collapse, as in javascript-sdk.
         for (int holdout_id : exp.holdoutIds) {
-            auto holdout_it = holdouts_by_id_.find(holdout_id);
-            if (holdout_it == holdouts_by_id_.end()) {
+            auto holdout_it = holdouts_by_id.find(holdout_id);
+            if (holdout_it == holdouts_by_id.end()) {
                 continue;
             }
             auto pos = std::lower_bound(entry.holdouts.begin(), entry.holdouts.end(), holdout_id,
@@ -1059,8 +1071,8 @@ void Context::build_index() {
                             }
                         }
                     } catch (const nlohmann::json::exception& e) {
-                        parse_errors.push_back({{"message", "Failed to parse variant config for " + exp.name},
-                                                {"error", e.what()}, {"variant", i}});
+                        errors.push_back({{"message", "Failed to parse variant config for " + exp.name},
+                                          {"error", e.what()}, {"variant", i}});
                     }
                 }
             } else if (variant.config.is_object()) {
@@ -1072,15 +1084,13 @@ void Context::build_index() {
             entry.variables.push_back(std::move(parsed));
         }
 
-        index_[exp.name] = std::move(entry);
+        index[exp.name] = std::move(entry);
     }
 
-    index_switchbacks(previous);
-
-    for (auto& [exp_name, entry] : index_) {
+    for (auto& [exp_name, entry] : index) {
         for (const auto& var_map : entry.variables) {
             for (const auto& [key, _] : var_map) {
-                auto& vec = index_variables_[key];
+                auto& vec = index_variables[key];
                 auto pos = std::lower_bound(vec.begin(), vec.end(), entry.data->id,
                     [](const ExperimentIndex* existing, int id) { return existing->data->id < id; });
                 if (pos == vec.end() || (*pos)->data->id != entry.data->id) {
@@ -1090,7 +1100,20 @@ void Context::build_index() {
         }
     }
 
-    for (const auto& error : parse_errors) {
+}
+
+void Context::build_index() {
+    std::map<std::string, ExperimentIndex> index;
+    std::map<std::string, std::vector<const ExperimentIndex*>> index_variables;
+    std::vector<nlohmann::json> errors;
+    index_data(data_, index, index_variables, errors);
+    index_switchbacks(index);
+    index_ = std::move(index);
+    index_variables_ = std::move(index_variables);
+    ++data_seq_;
+    retire_replaced_switchbacks();
+    // Reported once the index is installed, so a logger reading the context sees the new data.
+    for (const auto& error : errors) {
         emit_event("error", error);
     }
 }
@@ -1192,9 +1215,9 @@ bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assign
 }
 
 bool Context::audience_matches(const ExperimentData& experiment, Assignment& assignment) {
-    // A rule-won assignment never consulted the audience, so an audience change cannot
-    // make it stale.
-    if (assignment.rule_override) {
+    // A rule-won or held-out assignment never consulted the audience, so an audience change
+    // cannot make it stale.
+    if (assignment.rule_override || assignment.suppressed) {
         return true;
     }
 

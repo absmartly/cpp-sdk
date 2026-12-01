@@ -14,6 +14,32 @@ inline constexpr const char* SDK_AGENT = "absmartly-cpp-sdk";
 
 namespace absmartly {
 
+namespace {
+
+// The collector reads X-Application-Version as a 64-bit integer and rejects anything else, so
+// only a whole number of 1 to 18 digits is sent as-is; anything else is sent as "0", as in
+// java-sdk Client.applicationVersionHeader and javascript-sdk applicationVersionHeader.
+std::string application_version_header(const std::string& version) {
+    const char* whitespace = " \t\n\r\f\v";
+    const auto first = version.find_first_not_of(whitespace);
+    if (first == std::string::npos) {
+        return "0";
+    }
+    const auto last = version.find_last_not_of(whitespace);
+    std::string trimmed = version.substr(first, last - first + 1);
+    if (trimmed.size() > 18) {
+        return "0";
+    }
+    for (const char c : trimmed) {
+        if (c < '0' || c > '9') {
+            return "0";
+        }
+    }
+    return trimmed;
+}
+
+} // namespace
+
 Client::Client(const ClientConfig& config, std::shared_ptr<HTTPClient> http_client)
     : http_client_(std::move(http_client)) {
     if (!http_client_) {
@@ -48,7 +74,7 @@ Client::Client(const ClientConfig& config, std::shared_ptr<HTTPClient> http_clie
     headers_["X-API-Key"] = config.api_key;
     headers_["X-Application"] = config.application;
     headers_["X-Environment"] = config.environment;
-    headers_["X-Application-Version"] = "0";
+    headers_["X-Application-Version"] = application_version_header(config.application_version);
     headers_["X-Agent"] = SDK_AGENT;
     headers_["Content-Type"] = "application/json";
 

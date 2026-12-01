@@ -1,4 +1,6 @@
+#include "context_test_access.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <absmartly/context.h>
 #include <absmartly/context_event_logger.h>
 #include <absmartly/hashing.h>
@@ -10,12 +12,17 @@
 #include <functional>
 #include <new>
 #include <sstream>
+#include <tuple>
+#include <type_traits>
 
 // Counts heap allocations so tests can pin the cost of the holdout paths.
 static std::atomic<long> g_allocations{0};
+// When positive, the allocation that brings it to zero throws (one-shot failure injection).
+static std::atomic<long> g_fail_after{0};
 
 void* operator new(std::size_t size) {
     ++g_allocations;
+    if (g_fail_after.load() > 0 && --g_fail_after == 0) throw std::bad_alloc();
     if (void* p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
@@ -835,7 +842,7 @@ TEST_CASE("Holdouts: a variable key re-resolves to a new winner after a late uni
 
     Expected own = own_exposure(1, "exp_detached_variable_winner", 1, "user_id");
     own.full_on = true;
-    require_published(context, {own, holdout_exposure(11, "holdout_detached_variable", 1, "user_id")},
+    require_published(context, {holdout_exposure(11, "holdout_detached_variable", 1, "user_id"), own},
                       {{"user_id", UID}});
 }
 
@@ -1339,7 +1346,7 @@ TEST_CASE("Holdouts: variable_value on a held-out, rule-won experiment", "[holdo
     Expected own = own_exposure(1, "exp_holdout_rules", 1);
     own.assigned = false;
     own.rule_override = true;
-    require_published(context, {own, holdout_exposure(11, "holdout_rules_suppression", 0)});
+    require_published(context, {holdout_exposure(11, "holdout_rules_suppression", 0), own});
 }
 
 TEST_CASE("Holdouts: a shared variable key prefers a rule-won experiment over a suppressed one",
@@ -1436,9 +1443,9 @@ TEST_CASE("Holdouts H8: a shared key whose first candidate is suppressed and sec
                             {suppressed, assigned}));
 
     REQUIRE(context.variable_value("color", "default") == "treatment");
-    require_published(context, {holdout_exposure(11, "holdout_a", 0),
-                                own_exposure(2, "exp_second_assigned", NORMAL_VARIANT),
-                                holdout_exposure(12, "holdout_b", 1)});
+    // As in java-sdk: each candidate's holdouts as it is checked, then the winner's own exposure.
+    require_published(context, {holdout_exposure(11, "holdout_a", 0), holdout_exposure(12, "holdout_b", 1),
+                                own_exposure(2, "exp_second_assigned", NORMAL_VARIANT)});
 }
 
 // --- Payload decoding and forward compatibility -------------------------------------------------
@@ -1616,6 +1623,26 @@ TEST_CASE("Holdouts H1: a refresh that only drops a duplicate holdout id keeps t
     REQUIRE(context.pending() == 2);
 }
 
+TEST_CASE("Holdouts: a variable read with no winner still logs the visited candidate's holdout",
+          "[holdouts][variables][logger]") {
+    // Not held out, but outside a strict audience: the unit is in no candidate, so the default
+    // is returned and only the holdout, which was evaluated, is published and logged (java-sdk).
+    auto experiment = with_variables(covered_by(new_experiment(1, "exp_strict_mismatch"), {11}), "color");
+    experiment.audience = AGE_AUDIENCE;
+    experiment.audienceStrict = true;
+    auto logger = std::make_shared<ExposureLog>();
+    Context context(config_with(UID_NOT_HELD_OUT),
+                    data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)}, {experiment}), logger);
+    context.set_attribute("age", 5);
+
+    REQUIRE(context.peek_variable_value("color", "default") == "default");
+    REQUIRE(context.pending() == 0);
+    REQUIRE(context.variable_value("color", "default") == "default");
+    REQUIRE(logger->exposures.size() == 1);
+    REQUIRE(logger->exposures[0]["id"] == 11);
+    require_published(context, {holdout_exposure(11, "holdout_a", 1)}, {{UNIT_TYPE, UID_NOT_HELD_OUT}});
+}
+
 TEST_CASE("Holdouts: the first suppressed candidate decides a variable's fallback", "[holdouts][variables]") {
     // javascript-sdk keeps the first suppressed candidate even if its control lacks the key.
     auto first = with_variables(covered_by(new_experiment(1, "exp_first"), {11}), "color");
@@ -1688,6 +1715,28 @@ TEST_CASE("Holdouts: an uncovered experiment resolves without holdout bookkeepin
     REQUIRE(extra_cost(data_of({holdout}, {covered_by(plain, {11}), warm_up})) > 2);
 }
 
+TEST_CASE("Holdouts: an uncovered variable read exposes without an event batch, as in 1.0.1",
+          "[holdouts][cost][variables]") {
+    // The first exposing variable read of an uncovered experiment costs what its first treatment()
+    // costs, on top of a cached read of the same value.
+    struct CountingLogger : ContextEventLogger {
+        void handle_event(Context&, const std::string&, const json&) override {}
+    };
+    Context context(config_with(UID),
+                    data_of({}, {with_variables(new_experiment(1, "exp_a"), "key_a"),
+                                 with_variables(new_experiment(2, "exp_b"), "key_b"), new_experiment(3, "warm_up")}),
+                    std::make_shared<CountingLogger>());
+    context.treatment("warm_up"); // hashes the unit and creates its assigner
+    const std::string key = "key_a";
+    const std::string name = "exp_b";
+    const json fallback = "default";
+    const long first_read = allocations_of([&] { context.variable_value(key, fallback); });
+    const long cached_read = allocations_of([&] { context.variable_value(key, fallback); });
+    const long first_treatment = allocations_of([&] { context.treatment(name); });
+    REQUIRE(context.pending() == 3);
+    REQUIRE(first_read - cached_read == first_treatment);
+}
+
 TEST_CASE("Holdouts: an out-of-range or non-integral iteration keeps its default; seeds read as JS ToInt32",
           "[holdouts][json]") {
     const auto holdout = json::parse(R"({"id": 11, "iteration": 1e20, "seedHi": 1e20, "seedLo": 4294967297,
@@ -1736,13 +1785,12 @@ TEST_CASE("Holdout arms: only a 3-arm split gives arm 1 its full-on-only meaning
 
 // --- Review follow-ups ----------------------------------------------------------------------------
 
-TEST_CASE("Holdouts: a logger that refreshes on every exposure gets the JS variable_value result",
+TEST_CASE("Holdouts: a logger that refreshes on every exposure does not change the variable_value result",
           "[holdouts][variables][refresh]") {
-    // JS walks the candidate list it started with, resolving each against the live data. Here
-    // every exposure refreshes to the same data, so the walk ends on the second candidate's
-    // value with one exposure each, and it stays bounded however often the logger refreshes.
+    // The first candidate is assigned to variant 0, which lacks the key: it wins with the default
+    // (1.0.1), and the logger's refresh runs only after the read is decided.
     auto first = with_variables(new_experiment(1, "exp_first"), "color");
-    first.split = {1.0, 0.0}; // variant 0, whose config has no "color"
+    first.split = {1.0, 0.0};
     first.variants = {{"A", R"({"other":1})"}, {"B", R"({"color":"first"})"}};
     auto second = with_variables(new_experiment(2, "exp_second"), "color");
     const auto data = data_of({}, {first, second});
@@ -1755,11 +1803,12 @@ TEST_CASE("Holdouts: a logger that refreshes on every exposure gets the JS varia
     };
     Context context(config_with(UID), data, logger);
 
-    REQUIRE(context.variable_value("color", "default") == "treatment");
-    REQUIRE(context.pending() == 2);
-    REQUIRE(refreshes == 2);
-    REQUIRE(context.variable_value("color", "default") == "treatment");
-    REQUIRE(context.pending() == 2);
+    REQUIRE(context.variable_value("color", "default") == "default");
+    REQUIRE(context.pending() == 1);
+    REQUIRE(refreshes == 1);
+    REQUIRE(context.variable_value("color", "default") == "default");
+    REQUIRE(context.pending() == 1);
+    REQUIRE(logger->exposures.at(0)["name"] == "exp_first");
 }
 
 TEST_CASE("Holdouts: a logger that refreshes during variable_value does not invalidate the walk",
@@ -1812,34 +1861,6 @@ TEST_CASE("Holdouts: a covered override is kept across a unit type change, as in
     REQUIRE(context.pending() == 2);
 }
 
-TEST_CASE("Holdouts: a refresh during variable_value does not re-walk the candidate that triggered it",
-          "[holdouts][variables][refresh]") {
-    // The first candidate's exposure refreshes with a new iteration of that same experiment. JS
-    // goes on with the next candidate and does not expose the first one again.
-    const auto data_for = [](int iteration) {
-        auto first = with_variables(new_experiment(1, "exp_first"), "color");
-        first.iteration = iteration;
-        first.split = {1.0, 0.0};
-        first.variants = {{"A", R"({"other":1})"}, {"B", R"({"color":"first"})"}};
-        return data_of({}, {first, with_variables(new_experiment(2, "exp_second"), "color")});
-    };
-    bool refreshed = false;
-    auto logger = std::make_shared<ExposureLog>();
-    logger->on_exposure = [&](Context& context, const json&) {
-        if (!refreshed) {
-            refreshed = true;
-            context.refresh(data_for(2));
-        }
-    };
-    Context context(config_with(UID), data_for(1), logger);
-
-    REQUIRE(context.variable_value("color", "default") == "treatment");
-    REQUIRE(context.pending() == 2);
-    std::vector<std::string> names;
-    for (const auto& exposure : logger->exposures) names.push_back(exposure["name"]);
-    REQUIRE(names == std::vector<std::string>{"exp_first", "exp_second"});
-}
-
 TEST_CASE("Holdouts: decoding into reused models replaces holdouts and holdoutIds", "[holdouts][json]") {
     ContextData data;
     json::parse(R"({"experiments":[],"holdouts":[{"id":11,"split":[0.1,0.9]}]})").get_to(data);
@@ -1884,8 +1905,8 @@ TEST_CASE("Holdouts: integer and float spellings of a large seed read the same",
 }
 
 TEST_CASE("Holdouts: cached variable reads do not capture candidate names", "[holdouts][cost]") {
-    auto first = new_experiment(1, "first_experiment_with_a_long_name");
-    first.split = {1.0, 0.0};
+    // The first candidate's unit is missing, so every read checks it and goes on to the second.
+    auto first = new_experiment(1, "first_experiment_with_a_long_name", "user_id");
     first.variants = {{"A", R"({"other":1})"}, {"B", R"({"number":1})"}};
     auto second = new_experiment(2, "second_experiment_with_a_long_name");
     second.variants = {{"A", R"({"number":0})"}, {"B", R"({"number":42})"}};
@@ -1952,23 +1973,24 @@ TEST_CASE("Holdouts: a held-out unit's holdout exposures all flush when a logger
     REQUIRE(logger->flushed.at(0).exposures.size() == 2);
 }
 
-TEST_CASE("Holdouts: variable_value after a logger finalizes behaves as in JS and 1.0.0", "[holdouts][logger][finalize]") {
-    // The first candidate's exposure finalizes the context. As in JS (and 1.0.0) the walk goes
-    // on: the second candidate wins the key and its exposure is queued (and logged) after the
-    // finalize, so it stays pending. Only the first candidate was published.
-    auto first = with_variables(new_experiment(1, "exp_first"), "color");
-    first.split = {1.0, 0.0};
-    first.variants = {{"A", R"({"other":1})"}, {"B", R"({"color":"first"})"}};
+TEST_CASE("Holdouts: a logger that finalizes from a variable_value exposure flushes the whole read",
+          "[holdouts][logger][finalize][variables]") {
+    // The held-out first candidate's holdout, the second candidate's holdout and the winner's own
+    // exposure are all queued before the first callback, as in javascript-sdk 1.14.
     auto logger = std::make_shared<FinalizingLogger>();
-    Context context(config_with(UID), data_of({}, {first, with_variables(new_experiment(2, "exp_second"), "color")}),
+    Context context(config_with(UID),
+                    data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO),
+                             new_holdout(12, "holdout_b", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO)},
+                            {with_variables(covered_by(new_experiment(1, "exp_first_held_out"), {11}), "color"),
+                             with_variables(covered_by(new_experiment(2, "exp_second"), {12}), "color")}),
                     logger);
 
     REQUIRE(context.variable_value("color", "default") == "treatment");
     REQUIRE(context.is_finalized());
-    REQUIRE(context.pending() == 1);
-    REQUIRE(logger->flushed.at(0).exposures.size() == 1);
-    REQUIRE(logger->events ==
-            std::vector<std::string>{"ready", "exposure:exp_first", "publish", "finalize", "exposure:exp_second"});
+    REQUIRE(context.pending() == 0);
+    std::vector<std::string> names;
+    for (const auto& exposure : logger->flushed.at(0).exposures) names.push_back(exposure.name);
+    REQUIRE(names == std::vector<std::string>{"holdout_a", "holdout_b", "exp_second"});
 }
 
 TEST_CASE("Holdouts: a covered call logs its own exposure, then its holdouts in id order", "[holdouts][logger]") {
@@ -1990,8 +2012,10 @@ TEST_CASE("Holdouts: a covered call logs its own exposure, then its holdouts in 
     REQUIRE(pending_at_callback == std::vector<size_t>{3, 3, 3});
 }
 
-// Measured with this exact fixture and logger against main (1.0.0): 69. The test binary's own
-// operator new adds nothing per call, so the count is the SDK's.
+// Measured with this exact fixture and logger against main (1.0.0): 69, with GCC 15.2 and its
+// libstdc++ 15 (CI's ubuntu-26.04 image) and the pinned nlohmann/json. The count includes the
+// standard library's and nlohmann/json's allocations, so it is asserted for exactly that compiler
+// and library; elsewhere only the exposures are checked.
 constexpr long UNCOVERED_FIRST_TREATMENT_ALLOCATIONS = 69;
 
 TEST_CASE("Holdouts: an uncovered first exposure allocates as on 1.0.0", "[holdouts][cost]") {
@@ -2008,8 +2032,507 @@ TEST_CASE("Holdouts: an uncovered first exposure allocates as on 1.0.0", "[holdo
                     logger);
     context.treatment("warm_up"); // hashes the unit and creates its assigner
     const std::string name = "exp_plain";
-    REQUIRE(allocations_of([&] { context.treatment(name); }) == UNCOVERED_FIRST_TREATMENT_ALLOCATIONS);
+    const long allocations = allocations_of([&] { context.treatment(name); });
     REQUIRE(logger->exposures == 2);
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 15 && __GNUC_MINOR__ == 2 && \
+    defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE == 15
+    REQUIRE(allocations == UNCOVERED_FIRST_TREATMENT_ALLOCATIONS);
+#else
+    REQUIRE(allocations > 0);
+#endif
+}
+
+TEST_CASE("Holdouts: treatment returns its decision when the logger refreshes and re-resolves it",
+          "[holdouts][logger][refresh]") {
+    // The held-out decision is control. The holdout's logger refreshes to an iteration that is no
+    // longer covered and peeks the experiment, replacing the cached assignment with variant 1.
+    // As in JS, the outer call still returns the decision it exposed.
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    auto next = new_experiment(1, "exp_reentrant");
+    next.iteration = 2;
+    const auto refreshed = data_of({holdout}, {next});
+    int peeked = -1;
+    auto logger = std::make_shared<ExposureLog>();
+    logger->on_exposure = [&](Context& context, const json&) {
+        if (peeked < 0) {
+            context.refresh(refreshed);
+            peeked = context.peek("exp_reentrant");
+        }
+    };
+    Context context(config_with(UID), data_of({holdout}, {covered_by(new_experiment(1, "exp_reentrant"), {11})}),
+                    logger);
+
+    REQUIRE(context.treatment("exp_reentrant") == 0);
+    REQUIRE(peeked == NORMAL_VARIANT);
+    require_published(context, {holdout_exposure(11, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: variable_value returns its decision when the logger refreshes and re-resolves it",
+          "[holdouts][logger][refresh][variables]") {
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    auto next = with_variables(new_experiment(1, "exp_reentrant"), "color");
+    next.iteration = 2;
+    const auto refreshed = data_of({holdout}, {next});
+    json peeked;
+    auto logger = std::make_shared<ExposureLog>();
+    logger->on_exposure = [&](Context& context, const json&) {
+        if (peeked.is_null()) {
+            context.refresh(refreshed);
+            peeked = context.peek_variable_value("color", "default");
+        }
+    };
+    Context context(config_with(UID),
+                    data_of({holdout}, {with_variables(covered_by(new_experiment(1, "exp_reentrant"), {11}), "color")}),
+                    logger);
+
+    REQUIRE(context.variable_value("color", "default") == "control");
+    REQUIRE(peeked == "treatment");
+    require_published(context, {holdout_exposure(11, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: an assigned variable winner is returned even if the logger re-resolves it",
+          "[holdouts][logger][refresh][variables]") {
+    // Not held out: the experiment wins "treatment". Its logger refreshes into coverage that
+    // holds the unit out, so the cached assignment becomes suppressed control.
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    auto next = with_variables(covered_by(new_experiment(1, "exp_reentrant"), {11}), "color");
+    const auto refreshed = data_of({holdout}, {next});
+    json peeked;
+    auto logger = std::make_shared<ExposureLog>();
+    logger->on_exposure = [&](Context& context, const json&) {
+        if (peeked.is_null()) {
+            context.refresh(refreshed);
+            peeked = context.peek_variable_value("color", "default");
+        }
+    };
+    Context context(config_with(UID), data_of({holdout}, {with_variables(new_experiment(1, "exp_reentrant"), "color")}),
+                    logger);
+
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+    REQUIRE(peeked == "control");
+}
+
+namespace {
+
+ContextData shared_key_data(int count) {
+    std::vector<ExperimentData> experiments;
+    for (int i = 0; i < count; ++i) {
+        auto experiment = new_experiment(100 + i, "experiment_with_a_long_enough_name_to_allocate_" + std::to_string(i));
+        experiment.split = {1.0, 0.0};
+        experiment.variants = {{"A", R"({"number":7})"}, {"B", R"({"number":8})"}};
+        experiments.push_back(experiment);
+    }
+    experiments.push_back(new_experiment(1, "warm_up"));
+    return data_of({}, experiments);
+}
+
+} // namespace
+
+TEST_CASE("Holdouts: a first variable read does not cost per remaining candidate", "[holdouts][cost][variables]") {
+    // The first candidate wins, so the other candidates are never looked at; the cost must not
+    // grow with how many there are, with or without a logger.
+    const auto first_read = [](int count, bool with_logger) {
+        std::shared_ptr<ContextEventLogger> logger;
+        if (with_logger) logger = std::make_shared<ExposureLog>();
+        Context context(config_with(UID), shared_key_data(count), logger);
+        context.treatment("warm_up"); // hashes the unit and creates its assigner
+        const std::string key = "number";
+        const json fallback = 0;
+        json result;
+        const long cost = allocations_of([&] { result = context.variable_value(key, fallback); });
+        REQUIRE(result == 7);
+        return cost;
+    };
+    REQUIRE(first_read(1000, false) == first_read(2, false));
+    REQUIRE(first_read(1000, true) == first_read(2, true));
+}
+
+TEST_CASE("Holdouts: cached reads of a suppressed assignment skip its audience", "[holdouts][cost][cache]") {
+    auto experiment = covered_by(new_experiment(1, "exp_suppressed_audience"), {11});
+    experiment.audience = R"({"filter":[{"gte":[{"var":"age"},{"value":20}]},{"eq":[{"var":"tier"},{"value":"a long tier name"}]}]})";
+    Context context(config_with(UID), data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)},
+                                              {experiment}));
+    const std::string name = "exp_suppressed_audience";
+
+    REQUIRE(context.peek(name) == 0);
+    REQUIRE(allocations_of([&] {
+                for (int i = 0; i < 100; ++i) context.peek(name);
+            }) == 0);
+    context.set_attribute("unrelated", 1);
+    REQUIRE(allocations_of([&] { context.peek(name); }) == 0);
+    REQUIRE(allocations_of([&] { context.peek(name); }) == 0);
+    REQUIRE(context.treatment(name) == 0);
+    require_published(context, {holdout_exposure(11, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: a suppressed assignment with an audience still re-resolves when a rule starts matching",
+          "[holdouts][cache][rules]") {
+    auto experiment = covered_by(new_experiment(1, "exp_suppressed_rule"), {11});
+    experiment.audience = AGE_AUDIENCE;
+    experiment.assignmentRules = US_RULE;
+    Context context(config_with(UID), data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)},
+                                              {experiment}));
+    context.set_attribute("country", "GB");
+    REQUIRE(context.peek("exp_suppressed_rule") == 0);
+    context.set_attribute("country", "US");
+    REQUIRE(context.peek("exp_suppressed_rule") == 1);
+}
+
+TEST_CASE("Holdouts: removing coverage restores the normal assignment with a fresh exposure (scenario 225)",
+          "[holdouts][refresh]") {
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    const auto plain = new_experiment(1, "exp_coverage_change");
+    Context context(config_with(UID), data_of({holdout}, {plain}));
+
+    REQUIRE(context.treatment("exp_coverage_change") == NORMAL_VARIANT);
+    context.refresh(data_of({holdout}, {covered_by(plain, {11})}));
+    REQUIRE(context.treatment("exp_coverage_change") == 0);
+    context.refresh(data_of({holdout}, {plain}));
+    REQUIRE(context.treatment("exp_coverage_change") == NORMAL_VARIANT);
+    require_published(context, {own_exposure(1, "exp_coverage_change", NORMAL_VARIANT),
+                                holdout_exposure(11, "holdout_a", 0),
+                                own_exposure(1, "exp_coverage_change", NORMAL_VARIANT)});
+}
+
+TEST_CASE("Holdouts: a refresh that adds a holdout to the coverage re-resolves the assignment",
+          "[holdouts][refresh]") {
+    // javascript-sdk holdoutSetMatches: a grown holdout set is a new decision. Holdout 12 holds
+    // the unit out, so the experiment turns control and only the new holdout is exposed.
+    const auto not_holding_out = new_holdout(11, "holdout_b", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO);
+    const auto holding_out = new_holdout(12, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    const auto experiment = new_experiment(1, "exp_coverage_grows");
+    Context context(config_with(UID), data_of({not_holding_out, holding_out}, {covered_by(experiment, {11})}));
+
+    REQUIRE(context.treatment("exp_coverage_grows") == NORMAL_VARIANT);
+    context.refresh(data_of({not_holding_out, holding_out}, {covered_by(experiment, {11, 12})}));
+    REQUIRE(context.treatment("exp_coverage_grows") == 0);
+    REQUIRE(context.treatment("exp_coverage_grows") == 0);
+    require_published(context, {own_exposure(1, "exp_coverage_grows", NORMAL_VARIANT),
+                                holdout_exposure(11, "holdout_b", 1), holdout_exposure(12, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: a refresh that swaps the covering holdout re-resolves the assignment",
+          "[holdouts][refresh]") {
+    // Same count and iteration, different id: a new coverage, so the unit is re-decided against
+    // holdout 12, which holds it out, and only holdout 12 is newly exposed.
+    const auto not_holding_out = new_holdout(11, "holdout_b", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO);
+    const auto holding_out = new_holdout(12, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    const auto experiment = new_experiment(1, "exp_coverage_swaps");
+    Context context(config_with(UID), data_of({not_holding_out, holding_out}, {covered_by(experiment, {11})}));
+
+    REQUIRE(context.treatment("exp_coverage_swaps") == NORMAL_VARIANT);
+    context.refresh(data_of({not_holding_out, holding_out}, {covered_by(experiment, {12})}));
+    REQUIRE(context.peek("exp_coverage_swaps") == 0);
+    REQUIRE(context.treatment("exp_coverage_swaps") == 0);
+    require_published(context, {own_exposure(1, "exp_coverage_swaps", NORMAL_VARIANT),
+                                holdout_exposure(11, "holdout_b", 1), holdout_exposure(12, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: a held-out variable winner whose holdout is already exposed publishes nothing",
+          "[holdouts][variables]") {
+    // treatment() of A exposes holdout 11. B, held out by the same holdout, then wins its key as
+    // the fallback with no new holdout exposure; it must still publish no exposure of its own.
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    auto logger = std::make_shared<ExposureLog>();
+    Context context(config_with(UID),
+                    data_of({holdout}, {covered_by(new_experiment(1, "exp_a"), {11}),
+                                        with_variables(covered_by(new_experiment(2, "exp_b"), {11}), "color")}),
+                    logger);
+
+    REQUIRE(context.treatment("exp_a") == 0);
+    REQUIRE(context.variable_value("color", "default") == "control");
+    REQUIRE(logger->exposures.size() == 1);
+    require_published(context, {holdout_exposure(11, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: a logger that refreshes with the context's own data during variable_value keeps it",
+          "[holdouts][logger][refresh][variables]") {
+    auto first = with_variables(new_experiment(1, "exp_first"), "color");
+    first.split = {1.0, 0.0};
+    first.variants = {{"A", R"({"other":1})"}, {"B", R"({"color":"first"})"}};
+    auto logger = std::make_shared<ExposureLog>();
+    bool refreshed = false;
+    logger->on_exposure = [&](Context& context, const json&) {
+        if (!refreshed) {
+            refreshed = true;
+            context.refresh(context.data());
+        }
+    };
+    Context context(config_with(UID), data_of({}, {first, with_variables(new_experiment(2, "exp_second"), "color")}),
+                    logger);
+
+    REQUIRE(context.variable_value("color", "default") == "default");
+    REQUIRE(refreshed);
+    REQUIRE(context.data().experiments.size() == 2);
+    REQUIRE(context.treatment("exp_second") == NORMAL_VARIANT);
+}
+
+TEST_CASE("Holdouts: an overridden candidate wins over a held-out fallback even without the key", "[holdouts][variables]") {
+    // java-sdk getVariableAssignment: an override wins the key; its variant lacks it, so the
+    // caller default is returned, never the later held-out candidate's control value.
+    auto overridden = covered_by(new_experiment(1, "exp_overridden"), {11});
+    overridden.variants = {{"A", R"({"color":"override-control"})"}, {"B", R"({"other":1})"}};
+    auto held_out = with_variables(covered_by(new_experiment(2, "exp_held_out"), {11}), "color");
+    auto config = config_with(UID);
+    config.overrides["exp_overridden"] = 1;
+    const auto data = data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)}, {overridden, held_out});
+
+    Context peeking(config, data);
+    REQUIRE(peeking.peek_variable_value("color", "default") == "default");
+    Context context(config, data);
+    REQUIRE(context.variable_value("color", "default") == "default");
+    Expected own = own_exposure(1, "exp_overridden", 1);
+    own.assigned = false;
+    own.overridden = true;
+    require_published(context, {holdout_exposure(11, "holdout_a", 0), own});
+}
+
+TEST_CASE("Holdouts: a rule-won candidate wins over a held-out fallback even without the key",
+          "[holdouts][variables][rules]") {
+    // The first candidate is held out but a rule wins it a variant without the key; as in
+    // java-sdk the rule win takes the key, so the caller default is returned.
+    auto rule_won = covered_by(new_experiment(1, "exp_rule_won"), {11});
+    rule_won.assignmentRules = US_RULE;
+    rule_won.variants = {{"A", R"({"color":"rule-control"})"}, {"B", R"({"other":1})"}};
+    auto held_out = with_variables(covered_by(new_experiment(2, "exp_held_out"), {11}), "color");
+    const auto data = data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)}, {rule_won, held_out});
+
+    Context peeking(config_with(UID), data);
+    peeking.set_attribute("country", "US");
+    REQUIRE(peeking.peek_variable_value("color", "default") == "default");
+    Context context(config_with(UID), data);
+    context.set_attribute("country", "US");
+    REQUIRE(context.variable_value("color", "default") == "default");
+    Expected own = own_exposure(1, "exp_rule_won", 1);
+    own.assigned = false;
+    own.rule_override = true;
+    require_published(context, {holdout_exposure(11, "holdout_a", 0), own});
+}
+
+TEST_CASE("Holdouts: a logger that refreshes with data() from a variable_value exposure is safe", "[holdouts][refresh][cache]") {
+    auto log = std::make_shared<ExposureLog>();
+    int refreshes = 0;
+    log->on_exposure = [&](Context& c, const json&) { if (refreshes++ < 3) c.refresh(c.data()); };
+    Context context(config_with(UID),
+                    data_of({}, {with_variables(new_experiment(1, "exp_a"), "color"),
+                                 with_variables(new_experiment(2, "exp_b"), "color")}),
+                    log);
+    REQUIRE(context.variable_value("color", "d") == "treatment");
+    REQUIRE(refreshes >= 1);
+}
+
+TEST_CASE("Holdouts: set_unit of another unit type keeps a peeked assignment with an unresolved holdout", "[holdouts][refresh][cache]") {
+    auto data = data_of({new_holdout(11, "holdout_user_id", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO, "user_id")},
+                        {covered_by(with_variables(new_experiment(1, "exp_user", "user_id", 1), "color"), {11})});
+    Context context(ContextConfig{}, data);
+    REQUIRE(context.peek_variable_value("color", "d") == "treatment");
+    auto edited = data;
+    edited.experiments[0].variants[1].config = json({{"color", "edited"}}).dump();
+    context.refresh(edited);
+    // Same iteration: the peeked assignment stays cached, as in javascript-sdk.
+    REQUIRE(context.peek_variable_value("color", "d") == "treatment");
+    context.set_unit("session_id", UID);
+    REQUIRE(context.peek_variable_value("color", "d") == "treatment");
+    context.set_unit("user_id", UID);
+    REQUIRE(context.peek_variable_value("color", "d") == "edited");
+}
+
+TEST_CASE("Holdouts: a variable read from a refreshing exposure logger reads the refreshed data",
+          "[holdouts][logger][refresh][variables]") {
+    // The outer read is decided and queued before its logger runs; the logger refreshes and
+    // makes a nested read against the new data.
+    const auto data = data_of({}, {with_variables(new_experiment(1, "exp_color"), "color"),
+                                   with_variables(new_experiment(2, "exp_shape"), "shape")});
+    auto refreshed = data;
+    refreshed.experiments[1].variants[1].config = R"({"shape":"square"})";
+    json inner;
+    auto logger = std::make_shared<ExposureLog>();
+    logger->on_exposure = [&](Context& context, const json& event) {
+        if (event["name"] == "exp_color") {
+            context.refresh(refreshed);
+            inner = context.variable_value("shape", "none");
+        }
+    };
+    Context context(config_with(UID), data, logger);
+
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+    REQUIRE(inner == "square");
+    REQUIRE(context.pending() == 2);
+}
+
+TEST_CASE("Holdouts: a refresh from a variant parse error during a walk leaves a valid index",
+          "[holdouts][logger][refresh][variables]") {
+    // The exposure refreshes to data with a malformed variant config; the error logger
+    // refreshes again. The parse error is reported after its index is complete.
+    const auto good = data_of({}, {with_variables(new_experiment(1, "exp_first"), "color"),
+                                   with_variables(new_experiment(2, "exp_second"), "color")});
+    auto bad = good;
+    bad.experiments[0].variants[1].config = "{not json";
+    struct Logger : ContextEventLogger {
+        const ContextData* good = nullptr;
+        const ContextData* bad = nullptr;
+        int errors = 0;
+        bool refreshed = false;
+        void handle_event(Context& context, const std::string& type, const json&) override {
+            if (type == "exposure" && !refreshed) {
+                refreshed = true;
+                context.refresh(*bad);
+            } else if (type == "error") {
+                ++errors;
+                context.refresh(*good);
+            }
+        }
+    };
+    auto logger = std::make_shared<Logger>();
+    logger->good = &good;
+    logger->bad = &bad;
+    Context context(config_with(UID), good, logger);
+
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+    REQUIRE(logger->errors == 1);
+    REQUIRE(context.peek_variable_value("color", "default") == "treatment");
+    REQUIRE(context.treatment("exp_first") == NORMAL_VARIANT);
+}
+
+TEST_CASE("Holdouts: a hash on a split boundary picks the arm JS picks", "[holdouts][arms][verdicts]") {
+    // JS scales the hash by 1/0xffffffff, so a hash whose scaled value equals the first split
+    // boundary lands in arm 1 (the comparison is strict). Scaling by 1/2^32 lands just below it.
+    const uint32_t unit_hash = murmur3_32(hash_unit(UID), 0);
+    uint8_t buffer[12];
+    const auto put = [&](int at, uint32_t value) {
+        for (int i = 0; i < 4; ++i) buffer[at + i] = static_cast<uint8_t>(value >> (8 * i));
+    };
+    put(0, static_cast<uint32_t>(HOLDOUT_A_SEED_LO));
+    put(4, static_cast<uint32_t>(HOLDOUT_A_SEED_HI));
+    put(8, unit_hash);
+    const uint32_t hash = murmur3_32(buffer, 12, 0);
+    const double boundary = hash * (1.0 / 0xffffffff);
+    REQUIRE(static_cast<double>(hash) / 4294967296.0 < boundary);
+
+    auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    holdout.split = {boundary, 1.0 - boundary};
+    Context context(config_with(UID), data_of({holdout}, {covered_by(new_experiment(1, "exp_boundary"), {11})}));
+
+    REQUIRE(context.treatment("exp_boundary") == NORMAL_VARIANT);
+    require_published(context, {own_exposure(1, "exp_boundary", NORMAL_VARIANT), holdout_exposure(11, "holdout_a", 1)});
+}
+
+TEST_CASE("Holdouts: exposed variable reads keep returning control", "[holdouts][variables][cache]") {
+    Context context(config_with(UID),
+                    data_of({new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO)},
+                            {with_variables(covered_by(new_experiment(1, "exp_held"), {11}), "color")}));
+
+    REQUIRE(context.variable_value("color", "default") == "control");
+    REQUIRE(context.variable_value("color", "default") == "control");
+    REQUIRE(context.peek_variable_value("color", "default") == "control");
+    require_published(context, {holdout_exposure(11, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: a parse-error logger can replace the payload with an empty one",
+          "[holdouts][logger][refresh][variables]") {
+    const auto good = data_of({}, {with_variables(new_experiment(1, "exp_color"), "color"),
+                                   with_variables(new_experiment(2, "exp_shape"), "shape")});
+    auto bad = good;
+    bad.experiments[0].variants[0].config = "{not json";
+    struct Logger : ContextEventLogger {
+        int errors = 0;
+        void handle_event(Context& context, const std::string& type, const json&) override {
+            if (type == "error") {
+                ++errors;
+                context.refresh(ContextData{});
+            }
+        }
+    };
+    auto logger = std::make_shared<Logger>();
+    Context context(config_with(UID), good, logger);
+    context.refresh(bad);
+
+    REQUIRE(logger->errors == 1);
+    REQUIRE(context.data().experiments.empty());
+    REQUIRE(context.peek_variable_value("color", "default") == "default");
+    REQUIRE(context.variable_value("shape", "default") == "default");
+}
+
+TEST_CASE("Holdouts: variable reads reuse each candidate's index entry", "[holdouts][variables][cost]") {
+    // The first candidate's unit is missing, so each read checks both candidates. Each check
+    // must use the indexed entry, not look the experiment up by name again.
+    auto first = with_variables(new_experiment(1, "exp_first", "user_id"), "color");
+    Context context(config_with(UID), data_of({}, {first, with_variables(new_experiment(2, "exp_second"), "color")}));
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+
+    const auto before = ContextTestAccess::index_reuses(context);
+    REQUIRE(context.variable_value("color", "default") == "treatment");
+    REQUIRE(context.peek_variable_value("color", "default") == "treatment");
+    REQUIRE(ContextTestAccess::index_reuses(context) == before + 4);
+    context.peek("exp_second");
+    REQUIRE(ContextTestAccess::index_reuses(context) == before + 4);
+}
+
+TEST_CASE("Holdouts: ExperimentData keeps its 1.0.0 structured-binding shape", "[holdouts][compat]") {
+    static_assert(std::tuple_size_v<ExperimentData> == 19);
+    static_assert(std::is_same_v<std::tuple_element_t<0, ExperimentData>, int>);
+    static_assert(std::is_same_v<std::tuple_element_t<4, ExperimentData>, int32_t>);
+    static_assert(std::is_same_v<std::tuple_element_t<12, ExperimentData>, json>);
+    static_assert(std::is_same_v<std::tuple_element_t<18, ExperimentData>, std::string>);
+    static_assert(std::is_same_v<decltype(get<1>(std::declval<ExperimentData&>())), std::string&>);
+    static_assert(std::is_same_v<decltype(get<1>(std::declval<const ExperimentData&>())), const std::string&>);
+    static_assert(std::is_same_v<decltype(get<1>(std::declval<ExperimentData&&>())), std::string&&>);
+    static_assert(std::is_same_v<decltype(get<1>(std::declval<const ExperimentData&&>())), const std::string&&>);
+
+    ExperimentData e;
+    auto& [id, name, unitType, iteration, seedHi, seedLo, split, seedStrictMode, trafficSeedHi, trafficSeedLo,
+           trafficSplit, fullOnVariant, audience, variants, audienceStrict, customFieldValues, application,
+           environment, assignmentRules] = e;
+    const std::vector<const void*> bound = {&id, &name, &unitType, &iteration, &seedHi, &seedLo, &split,
+                                            &seedStrictMode, &trafficSeedHi, &trafficSeedLo, &trafficSplit,
+                                            &fullOnVariant, &audience, &variants, &audienceStrict,
+                                            &customFieldValues, &application, &environment, &assignmentRules};
+    const std::vector<const void*> members = {&e.id, &e.name, &e.unitType, &e.iteration, &e.seedHi, &e.seedLo,
+                                              &e.split, &e.seedStrictMode, &e.trafficSeedHi, &e.trafficSeedLo,
+                                              &e.trafficSplit, &e.fullOnVariant, &e.audience, &e.variants,
+                                              &e.audienceStrict, &e.customFieldValues, &e.application,
+                                              &e.environment, &e.assignmentRules};
+    REQUIRE(bound == members);
+
+    ExperimentData source;
+    source.name = "moved";
+    auto&& [mid, moved_name, mu, mi, msh, msl, ms, mssm, mtsh, mtsl, mts, mfov, ma, mv, mas, mcfv, mapp, menv, mr] =
+        std::move(source);
+    std::string taken = std::move(moved_name);
+    REQUIRE(taken == "moved");
+    REQUIRE(source.name.empty());
+
+    ContextData data;
+    auto& [experiments] = data;
+    REQUIRE(&experiments == &data.experiments);
+}
+
+TEST_CASE("Holdouts: a refresh that fails while copying or indexing leaves the installed data usable",
+          "[holdouts][refresh]") {
+    // Each allocation of the payload copy, then the first allocations of indexing it, is made to
+    // fail; whichever one throws, the context keeps serving the data it had, through a valid
+    // index. (Not further: nlohmann's json destructor allocates while noexcept, so a failure deep
+    // in indexing terminates. Measured on GCC 15.2: the copy takes 18 allocations, failures up to
+    // 32 throw cleanly and 33 aborts, so copy + 8 = 26 leaves a margin of 6.)
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    const auto installed = data_of({holdout}, {with_variables(new_experiment(1, "exp_old"), "color")});
+    const auto incoming = data_of({holdout, new_holdout(12, "holdout_b", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO)},
+                                  {with_variables(new_experiment(2, "exp_new"), "color"),
+                                   with_variables(new_experiment(3, "exp_new_2"), "shape")});
+    const long copy_allocations = allocations_of([&] { ContextData copy = incoming; });
+    REQUIRE(copy_allocations > 4);
+
+    for (long fail_at = 1; fail_at <= copy_allocations + 8; ++fail_at) {
+        INFO("allocation " << fail_at << " of the refresh failed");
+        Context context(config_with(UID_NOT_HELD_OUT), installed);
+        g_fail_after = fail_at;
+        REQUIRE_THROWS_AS(context.refresh(incoming), std::bad_alloc);
+        g_fail_after = 0;
+        REQUIRE(context.data().experiments.size() == 1);
+        REQUIRE(context.data().holdouts.size() == 1);
+        REQUIRE(context.peek("exp_old") == 0);
+        REQUIRE(context.peek_variable_value("color", "default") == "control");
+    }
 }
 
 TEST_CASE("Switchback cost: a cached read revalidates once after an unrelated attribute, then allocates nothing",

@@ -41,38 +41,49 @@ void SwitchbackState::release_retired() {
     retired_assignments.clear();
 }
 
-void Context::index_switchbacks(const std::map<std::string, std::shared_ptr<SwitchbackIndex>>& previous) {
-    for (auto& [name, entry] : index_) {
+void Context::index_switchbacks(std::map<std::string, ExperimentIndex>& index) {
+    for (auto& [name, entry] : index) {
         if (!is_switchback(*entry.data)) continue;
         if (!switchbacks_) {
             switchbacks_ = std::make_shared<SwitchbackState>();
         }
-        auto index = std::make_shared<SwitchbackIndex>(internal::make_switchback_index(*entry.data));
+        auto switchback = std::make_shared<SwitchbackIndex>(internal::make_switchback_index(*entry.data));
         // An unchanged identity keeps its generation, and so its slots; anything else, including a
         // definition that was removed or a unit experiment in the previous load, starts a new one.
-        const auto it = previous.find(name);
-        index->generation = (it != previous.end() && index->same_identity(*it->second))
-                                ? it->second->generation
-                                : ++switchbacks_->generation_counter;
-        entry.switchback = std::move(index);
+        // index_ is still the one being replaced.
+        const auto previous = index_.find(name);
+        const bool kept = previous != index_.end() && previous->second.switchback &&
+                          switchback->same_identity(*previous->second.switchback);
+        switchback->generation = kept ? previous->second.switchback->generation : ++switchbacks_->generation_counter;
+        entry.switchback = std::move(switchback);
+    }
+}
+
+void Context::retire_replaced_switchbacks() {
+    if (!switchbacks_) return;
+    const bool in_call = call_depth_ != 0;
+    for (const auto& [name, entry] : index_) {
+        if (!entry.switchback) continue;
+        // A unit assignment cached under the name of what is now a switchback.
         const auto stale = assignments_.find(name);
         if (stale != assignments_.end()) {
-            SwitchbackState::retire(assignments_, stale, switchbacks_->retired_assignments, call_depth_ != 0);
+            SwitchbackState::retire(assignments_, stale, switchbacks_->retired_assignments, in_call);
         }
     }
-    if (!switchbacks_) return;
     for (auto epoch = switchbacks_->epochs.begin(); epoch != switchbacks_->epochs.end();) {
         const auto entry = index_.find(epoch->first);
         if (entry != index_.end() && entry->second.switchback) {
             ++epoch;
             continue;
         }
-        switchbacks_->drain(epoch->second, call_depth_ != 0);
+        switchbacks_->drain(epoch->second, in_call);
         epoch = switchbacks_->epochs.erase(epoch);
     }
 }
 
 Assignment& Context::get_or_create_assignment(const std::string& experiment_name, std::optional<int64_t>& now) {
+    // No switchback ever loaded: exactly the unit path, with its single name lookup.
+    if (!switchbacks_) return get_or_create_assignment(experiment_name);
     const auto it = index_.find(experiment_name);
     return get_or_create_assignment(experiment_name, it != index_.end() ? &it->second : nullptr, now);
 }

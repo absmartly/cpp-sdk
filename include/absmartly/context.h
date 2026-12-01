@@ -10,12 +10,12 @@
 #include <absmartly/hashing.h>
 #include <nlohmann/json.hpp>
 #include <map>
-#include <utility>
 #include <set>
 #include <vector>
 #include <string>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <future>
 
 namespace absmartly {
@@ -165,14 +165,30 @@ public:
     void refresh(const ContextData& new_data);
 
 private:
-    Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment);
+    // Test-only hook, not supported API: lets the tests pin the read caches, whose loss
+    // changes only CPU cost.
+    friend struct ContextTestAccess;
+
+    // A supplied index must belong to the live data generation; all validation still runs.
+    Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment = nullptr);
+    std::pair<const std::string*, Assignment*> variable_assignment(const std::string& key,
+                                                                   std::vector<nlohmann::json>* holdout_events,
+                                                                   std::optional<int64_t>& now);
+    void queue_exposure(const std::string& experiment_name, const Assignment& assignment,
+                        const std::optional<int64_t>& now);
     void trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
-                           const std::optional<int64_t>& now);
+                           const std::optional<int64_t>& now = std::nullopt);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment);
+    void enqueue_holdout_exposures(const std::vector<HoldoutPin>& holdouts, std::vector<nlohmann::json>& events);
     std::shared_ptr<HoldoutAssignment> get_holdout_assignment(const HoldoutData& holdout, const std::string& unit_type);
     static bool holdouts_match(const ExperimentIndex& experiment, const Assignment& assignment);
 
     void build_index();
+    // Indexes data into the given maps (pointers into data) and collects variant parse errors;
+    // touches no member, so a throw leaves the context unchanged.
+    static void index_data(const ContextData& data, std::map<std::string, ExperimentIndex>& index,
+                           std::map<std::string, std::vector<const ExperimentIndex*>>& index_variables,
+                           std::vector<nlohmann::json>& errors);
 
     bool experiment_matches(const ExperimentData& experiment, const Assignment& assignment) const;
     bool audience_matches(const ExperimentData& experiment, Assignment& assignment);
@@ -204,10 +220,8 @@ private:
     std::map<std::string, nlohmann::json> units_;
     std::vector<Attribute> attrs_;
     int attrs_seq_ = 0;
-    // get_attributes_map() memoised per attrs_seq_, as in JS.
     mutable nlohmann::json attrs_map_cache_;
     mutable int attrs_map_cache_seq_ = -1;
-    // Incremented by every data load (build_index), for Assignment::rule_data_seq.
     int data_seq_ = 0;
     // System attribute names from the client config; injected under the "application"
     // and "environment" keys when the audience evaluation map is built. Empty means
@@ -237,10 +251,11 @@ private:
 
     AudienceMatcher audience_matcher_;
 
-    // Non-owning pointers into data_.
-    std::map<int, const HoldoutData*> holdouts_by_id_;
     // Kept across refreshes so a holdout exposure fires once per (id, unit type) and iteration.
     std::map<std::pair<int, std::string>, std::shared_ptr<HoldoutAssignment>> holdout_assignments_;
+
+    // Variable reads that reused their candidate's index entry instead of looking the name up.
+    unsigned long long index_reuses_ = 0;
 
     // Switchback experiments (src/context_switchback.cpp). A call reads the clock at most once,
     // when it first meets a switchback, and resolves and exposes every switchback at that reading.
@@ -250,11 +265,16 @@ private:
     Assignment& switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
                                       int64_t now);
     void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment, int64_t period);
+    static int64_t exposure_time(const Assignment& assignment, const std::optional<int64_t>& now);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment,
                                     int64_t exposed_at);
     std::optional<RuleResolution> resolve_rule(const ExperimentIndex& experiment, const std::string& unit_type,
                                                bool unit_pinned_missing);
-    void index_switchbacks(const std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>>& previous);
+    // Gives a new index's switchbacks their generations; touches nothing installed, so a later
+    // failure before the index is installed leaves the context as it was.
+    void index_switchbacks(std::map<std::string, ExperimentIndex>& index);
+    // Once the new index is installed: drops what a switchback replaced or what was removed.
+    void retire_replaced_switchbacks();
     void invalidate_absent_switchbacks();
     // The SDK's own tests only (tests/switchback_support.h); not API.
     friend struct internal::ContextTestAccess;
@@ -263,6 +283,7 @@ private:
     std::shared_ptr<internal::SwitchbackState> switchbacks_;
     // treatment() and variable_value() calls in progress, re-entrant ones included.
     int call_depth_ = 0;
+
 };
 
-}
+} // namespace absmartly

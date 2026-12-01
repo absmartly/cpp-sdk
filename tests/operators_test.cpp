@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "absmartly/json_expr/evaluator.h"
 #include "absmartly/json_expr/operators.h"
@@ -514,43 +515,46 @@ TEST_CASE("InOperator", "[operators][in]") {
     Evaluator evaluator;
     json vars = {};
 
-    // Operand order is haystack-first: [haystack, needle].
+    // Operand order is haystack-first: [haystack, needle]. `contains` is an alias of `in`, so every
+    // case runs through both and must give the same result.
+    const std::string op = GENERATE(as<std::string>{}, "in", "contains");
+    CAPTURE(op);
 
     SECTION("string containment") {
-        json expr = {{"in", json::array({json{{"value", "abcdefghijk"}}, json{{"value", "abc"}}})}};
+        json expr = {{op, json::array({json{{"value", "abcdefghijk"}}, json{{"value", "abc"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
 
-        expr = {{"in", json::array({json{{"value", "abcdefghijk"}}, json{{"value", "def"}}})}};
+        expr = {{op, json::array({json{{"value", "abcdefghijk"}}, json{{"value", "def"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
 
-        expr = {{"in", json::array({json{{"value", "abcdefghijk"}}, json{{"value", "xxx"}}})}};
+        expr = {{op, json::array({json{{"value", "abcdefghijk"}}, json{{"value", "xxx"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
     }
 
     SECTION("null needle or haystack returns null") {
-        json expr = {{"in", json::array({json{{"value", "abcdefghijk"}}, json{{"value", nullptr}}})}};
+        json expr = {{op, json::array({json{{"value", "abcdefghijk"}}, json{{"value", nullptr}}})}};
         REQUIRE(evaluator.evaluate(expr, vars).is_null());
 
-        expr = {{"in", json::array({json{{"value", nullptr}}, json{{"value", "abc"}}})}};
+        expr = {{op, json::array({json{{"value", nullptr}}, json{{"value", "abc"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars).is_null());
     }
 
     SECTION("empty array returns false") {
-        json expr = {{"in", json::array({json{{"value", json::array()}}, json{{"value", 1}}})}};
+        json expr = {{op, json::array({json{{"value", json::array()}}, json{{"value", 1}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", json::array()}}, json{{"value", "1"}}})}};
+        expr = {{op, json::array({json{{"value", json::array()}}, json{{"value", "1"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", json::array()}}, json{{"value", true}}})}};
+        expr = {{op, json::array({json{{"value", json::array()}}, json{{"value", true}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", json::array()}}, json{{"value", false}}})}};
+        expr = {{op, json::array({json{{"value", json::array()}}, json{{"value", false}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
     }
 
     SECTION("null needle with array returns null") {
-        json expr = {{"in", json::array({json{{"value", json::array()}}, json{{"value", nullptr}}})}};
+        json expr = {{op, json::array({json{{"value", json::array()}}, json{{"value", nullptr}}})}};
         REQUIRE(evaluator.evaluate(expr, vars).is_null());
     }
 
@@ -558,16 +562,16 @@ TEST_CASE("InOperator", "[operators][in]") {
         json haystack01 = json::array({0, 1});
         json haystack12 = json::array({1, 2});
 
-        json expr = {{"in", json::array({json{{"value", haystack01}}, json{{"value", 2}}})}};
+        json expr = {{op, json::array({json{{"value", haystack01}}, json{{"value", 2}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", haystack12}}, json{{"value", 0}}})}};
+        expr = {{op, json::array({json{{"value", haystack12}}, json{{"value", 0}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", haystack12}}, json{{"value", 1}}})}};
+        expr = {{op, json::array({json{{"value", haystack12}}, json{{"value", 1}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
 
-        expr = {{"in", json::array({json{{"value", haystack12}}, json{{"value", 2}}})}};
+        expr = {{op, json::array({json{{"value", haystack12}}, json{{"value", 2}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
     }
 
@@ -575,32 +579,20 @@ TEST_CASE("InOperator", "[operators][in]") {
         json haystackab = json{{"a", 1}, {"b", 2}};
         json haystackbc = json{{"b", 2}, {"c", 3}, {"0", 100}};
 
-        json expr = {{"in", json::array({json{{"value", haystackab}}, json{{"value", "c"}}})}};
+        json expr = {{op, json::array({json{{"value", haystackab}}, json{{"value", "c"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", haystackbc}}, json{{"value", "a"}}})}};
+        expr = {{op, json::array({json{{"value", haystackbc}}, json{{"value", "a"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == false);
 
-        expr = {{"in", json::array({json{{"value", haystackbc}}, json{{"value", "b"}}})}};
+        expr = {{op, json::array({json{{"value", haystackbc}}, json{{"value", "b"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
 
-        expr = {{"in", json::array({json{{"value", haystackbc}}, json{{"value", "c"}}})}};
+        expr = {{op, json::array({json{{"value", haystackbc}}, json{{"value", "c"}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
 
-        expr = {{"in", json::array({json{{"value", haystackbc}}, json{{"value", 0}}})}};
+        expr = {{op, json::array({json{{"value", haystackbc}}, json{{"value", 0}}})}};
         REQUIRE(evaluator.evaluate(expr, vars) == true);
-    }
-
-    SECTION("contains is an alias for in (haystack-first)") {
-        json haystack = json::array({1, 2, 3});
-        json expr = {{"contains", json::array({json{{"value", haystack}}, json{{"value", 2}}})}};
-        REQUIRE(evaluator.evaluate(expr, vars) == true);
-
-        expr = {{"contains", json::array({json{{"value", "abcdefghijk"}}, json{{"value", "abc"}}})}};
-        REQUIRE(evaluator.evaluate(expr, vars) == true);
-
-        expr = {{"contains", json::array({json{{"value", haystack}}, json{{"value", 4}}})}};
-        REQUIRE(evaluator.evaluate(expr, vars) == false);
     }
 }
 

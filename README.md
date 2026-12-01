@@ -66,6 +66,16 @@ find_package(absmartly-sdk 1.0 REQUIRED)
 target_link_libraries(your_target PRIVATE absmartly::absmartly-sdk)
 ```
 
+The package's version check (`SameMajorVersion`) selects a package with the
+same major version; it is not a binary-compatibility guarantee. Public types
+such as `ContextData`, `ExperimentData` and `Context` gain fields in 1.1.0.
+Existing positional initializers remain valid, and `ContextData` and
+`ExperimentData` keep their 1.0.0 structured-binding shapes (`auto&
+[experiments] = data`, and the 19 released `ExperimentData` members); access
+the new holdout fields by name. The binary layout changes, so rebuild
+your application and every library that includes the SDK headers against the
+SDK version you link. Do not mix objects compiled against different SDK versions.
+
 ## Getting Started
 
 Please follow the [installation](#installation) instructions before trying the following code.
@@ -85,6 +95,7 @@ int main() {
     client_config.api_key = "YOUR_API_KEY";
     client_config.application = "website";
     client_config.environment = "production";
+    client_config.application_version = "100204"; // optional, sent as X-Application-Version
     auto sdk = absmartly::SDK::create_simple(client_config);
 
     absmartly::ContextConfig ctx_config;
@@ -96,6 +107,10 @@ int main() {
     return 0;
 }
 ```
+
+`application_version` is sent as `X-Application-Version` with every request.
+The collector reads it as a whole number, so only 1 to 18 digits are sent
+as-is; anything else, such as `"2.4.1"`, or no version, is sent as `0`.
 
 #### Alternative: Using Configuration Objects
 
@@ -317,6 +332,10 @@ nlohmann::json show_banner = context.variable_value("show_banner", false);
 nlohmann::json banner_height = context.variable_value("banner_height", 200);
 ```
 
+#### Shared variable keys
+
+When several experiments define the same variable key, the experiments whose variants define it are checked in ascending experiment id order. The first one the user is in (assigned, overridden or rule-assigned) wins, and only that experiment is exposed. A user who is assigned but outside the traffic split still counts: they get the experiment's control (variant 0) value and are exposed to it. If the winner's assigned variant does not define the key, `variable_value()` and `peek_variable_value()` return your default rather than trying a later experiment. If the user is in none of them, both return your default and no exposure is recorded.
+
 ### Peek at Treatment Variants
 
 Although generally not recommended, it is sometimes necessary to peek at a treatment or variable without triggering an exposure. The A/B Smartly SDK provides `peek()` and `peek_variable_value()` methods for that.
@@ -440,13 +459,15 @@ in the Web Console and arrive with the context data
   the experiment publishes no exposure of its own. A holdout beats audience
   targeting, full-on and custom assignments. `set_override()` and a matching
   assignment rule still win over it.
-- For a variable key, an experiment the unit is assigned to (or overridden or
-  rule-assigned in) wins over a held-out one. The held-out experiment's
-  control value is the fallback when no other experiment wins the key.
-- The first `treatment()` or `variable_value()` on a covered experiment also
-  publishes one exposure for each covering holdout (its id, name and arm), once
-  per holdout and unit type. `peek()` and `peek_variable_value()` publish
-  nothing.
+- For a variable key (see Shared variable keys), a held-out experiment never
+  wins over one the unit is assigned to, overridden or rule-assigned in. When
+  no candidate wins, the first held-out candidate supplies its control value,
+  or your default if its control variant lacks the key.
+- The first `treatment()` on a covered experiment also publishes one exposure
+  for each covering holdout (its id, name and arm), once per holdout and unit
+  type. `variable_value()` does so for every candidate it checks for the key,
+  as the Java SDK does, while still exposing only the winning experiment.
+  `peek()` and `peek_variable_value()` publish nothing.
 - The arm is kept until the holdout's iteration changes; other edits to the
   holdout do not re-randomise the unit.
 - Set the unit of each covered experiment's unit type before the first
@@ -456,7 +477,22 @@ in the Web Console and arrive with the context data
   or `peek_variable_value()` before the unit is set is fine: the decision is
   made again once the unit arrives.
 
+Holdout ids are integers on the wire. A holdout id sent as a string (`"11"`)
+is ignored here, whereas javascript-sdk coerces it; the Collector never sends
+one. Likewise a holdout without a `name` publishes its exposure with an empty
+name, where javascript-sdk leaves the name out.
+
 Payloads without holdouts behave exactly as before.
+
+### Containment Operators
+
+`in` and its alias `contains` take the haystack first, then the needle: a list
+contains an equal element, a string contains a substring, and an object
+contains a key. A null haystack or needle gives no match.
+
+```cpp
+// {"contains": [{"var": "tags"}, {"value": "beta"}]} matches tags ["beta", "pro"]
+```
 
 ### Switchback Experiments
 
@@ -500,9 +536,9 @@ fields); there is nothing to call.
   unit is recorded as ineligible, then a custom assignment, then the draw for
   the period `floor((now - switchbackStartAt) / switchbackPeriodMs)`.
 - Holdouts never apply to a switchback.
-- For a variable key, the first assigned switchback wins even when its selected
-  arm omits the key: that returns the default, without trying a later experiment
-  (matching java-sdk). Unit experiments keep their existing fallthrough behaviour.
+- A switchback competes for a variable key like any other experiment (see
+  Shared variable keys): the first candidate the unit is in wins, and if its
+  arm omits the key the default is returned.
 - An experiment's exposure is queued once per period, under the serving unit,
   stamped with the time that chose the period. A change that re-queues it in
   the same period queues another exposure (for example, a change to the

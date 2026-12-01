@@ -11,52 +11,109 @@
   full-on) returns variant 0 with control variables and publishes no exposure
   of its own; each covering holdout publishes one ordinary exposure per unit
   type. Overrides and matching assignment rules win over a holdout. Payloads
-  without holdouts assign and publish exactly as before. Ports javascript-sdk#65
-  and java-sdk#12.
-- Switchback experiments (R33, cluster-defined), ported from java-sdk#15. New
-  `ExperimentData` fields, appended last and empty by default:
-  `randomizationType`, `switchbackClusters` (an `nlohmann::ordered_json`, so the
-  served unit type order is kept), `switchbackClusterValues`,
-  `switchbackStartAt`, `switchbackPeriodMs`, `switchbackCarryoverDurationMs`,
-  `switchbackBurnInDurationMs`, `switchbackBurnOutDurationMs`,
-  `switchbackDesignType` and `switchbackEstimand`; `from_json`/`to_json`
-  overloads for `nlohmann::ordered_json` on `ExperimentData` and `ContextData`;
-  and `assign_switchback()`/`switchback_permutation()` in
-  `absmartly/switchback.h`, pinned by the platform golden vectors. The SDK's
-  client decodes a payload that has a cluster map through `ordered_json`. A
-  switchback serves the variant of the cluster its linked units' attribute
-  selects in the current period, with its exposure queued once per period
-  under the serving unit (again only when a change re-queues it, such as an
-  audience, rule, custom or full-on change); holdouts never apply to it. Payloads without switchbacks assign and
-  publish exactly as before.
+  without holdouts assign and publish exactly as before. A holdout arm is
+  chosen with javascript-sdk's probability scale, so a unit whose hash lands
+  exactly on a split boundary gets the same arm in every SDK. Ports
+  javascript-sdk#65 and java-sdk#12.
+- Shared variable keys with holdouts, as in java-sdk: a held-out candidate
+  never wins a key over a candidate the unit is in; when no candidate wins, the
+  first held-out candidate supplies its control value (or the caller default
+  if its variant lacks the key). `variable_value()` publishes the holdout
+  exposures of every candidate it checks, and the winner's own exposure only
+  when the winner is not held out. `peek_variable_value()` publishes nothing.
+- `contains` operator, an alias of `in`, so the app can start sending
+  `contains`. The C++ evaluator has registered `contains` as the same
+  operator as `in` (haystack first, then needle) since 1.0.0; 1.1.0 documents
+  it and tests every `in` case through both names. `in` is unchanged.
+- `ClientConfig::application_version`: the application version sent as
+  `X-Application-Version`. A whole number of 1 to 18 digits is sent as-is;
+  anything else (such as `2.4.1`) is sent as `0`, as in java-sdk and
+  javascript-sdk. `ClientConfig` keeps its 1.0.0 four-element
+  structured-binding shape.
 
 ### Fixed
 
-- An event logger that called `refresh()` from an exposure inside
-  `variable_value()` could crash the call (the candidate list it walked was
-  freed). The walk now continues over the candidates it started with, as in
-  javascript-sdk.
+- **`X-Application-Version` was always `0`.** Every 1.0.x client sent
+  `X-Application-Version: 0` on context fetches and publishes, and there was no
+  option to set it, so the collector could not attribute events to an
+  application version. This affects every C++ SDK user who reports on or
+  targets application versions; set `ClientConfig::application_version` to
+  send yours. Clients that leave it empty still send `0`.
 
 ### Notes
 
-- All exposures of one `treatment()`/`variable_value()` call on a covered
-  experiment (its own and its holdouts') are queued before the event logger
-  sees the first of them, so a logger that calls `finalize()` or `publish()`
-  from that callback sends them all. javascript-sdk queues each one just
-  before its callback, and there such a logger leaves the holdout exposures
-  pending.
-- A JSON integer attribute value keys a switchback cluster by its decimal text,
-  and every floating-point value (`3.0` included) gives no cluster, as in
-  java-sdk and the Collector. Since `nlohmann::json` keeps `3` and `3.0` apart,
-  no rounding applies here (unlike javascript-sdk, which cannot tell them apart).
-- A switchback exposure is stamped with the clock reading that chose its
-  period; unit experiments are still stamped when the exposure is queued.
-- Changing a switchback cluster attribute mid-period is not supported, as in
-  java-sdk and the Collector: the arm cached at the period's first read stays
-  for that period, before the exposure or a re-queued one, and the new value
-  applies from the next period. Set cluster attributes before the first read.
+- New fields grow the public model and `Context` layouts; rebuild everything
+  that includes the SDK headers when upgrading (see Installed Package in the
+  README). `ContextData` and `ExperimentData` keep their 1.0.0
+  structured-binding shapes (1 and 19 elements); reach `holdouts`,
+  `holdoutIds` and `holdoutType` by name. A type derived from either one has
+  no such shape: a structured binding of it now binds every member (2 and 21
+  names). The same holds for `ClientConfig` (4 elements; `application_version`
+  by name). Code that aggregate-initializes `ExperimentData`, `ContextData` or
+  `ClientConfig` positionally still compiles, but `-Wextra` reports the
+  appended fields as missing initializers.
 
-## 1.0.0
+- Cached reads cost the same as in 1.0.1 or less. Measured with GCC 15.2 on
+  aarch64 with 50 experiments and no holdouts, other paths are slower: the
+  first resolution of each experiment by about 2-3% (first `peek()` 295 to
+  304 ns, first `treatment()` 2,168 to 2,184 ns, with the same allocation
+  count), partly from the 24-byte larger cached assignment and partly from
+  the holdout checks; and `refresh()` by about 12% (112 to 126 us, 151 more
+  allocations), because it copies the new payload into fresh storage before
+  installing it (see below).
+
+- `refresh()` copies and indexes the new payload before installing it, so a
+  `std::bad_alloc` while doing so leaves the previous data installed and
+  readable. As in 1.0.1, an allocation failure inside a nlohmann/json
+  destructor during that copy still terminates the process.
+
+- All exposures of one `treatment()` call on a covered experiment, and of one
+  `variable_value()` call (its holdouts' and the winner's), are queued before
+  the event logger sees the first of them, so a logger that calls `finalize()`
+  or `publish()` from that callback sends them all, as javascript-sdk 1.14
+  does.
+
+## 1.0.1 (2026-11-27)
+
+### Fixed
+
+- **Shared variable keys exposed experiments the user never saw.** When two or
+  more experiments define the same variable key, `variable_value()` queued an
+  exposure for every candidate it visited on the way to the winner, including
+  experiments the unit was not in (a strict audience mismatch, no unit for the
+  experiment's unit type) and experiments that ended on the caller default.
+  Those users were recorded in experiments that never affected them. Both
+  `variable_value()` and `peek_variable_value()` could also return a value from
+  a later experiment when the winner's assigned arm did not define the key, so
+  the arm a user got decided which experiment they were counted in. This
+  affects anyone with two or more running experiments that share a variable
+  key. The rule now applied, matching the Java SDK: the candidates are the
+  experiments whose variants define the key, by experiment id ascending; the
+  winner is the first one the unit is assigned to (including a unit outside the
+  traffic split, which gets the control value), overridden into or
+  rule-assigned to; if the winner's variant does not define the key the caller
+  default is returned and no later experiment is tried; if no candidate
+  qualifies the default is returned. Only the winner is exposed, and
+  `peek_variable_value()` exposes nothing. This replaces the earlier rule
+  (shared with the JavaScript SDK) of exposing every candidate checked and
+  falling through to a later experiment when the key was missing.
+
+  This also applies when only one experiment defines the key: a unit that is
+  not in it (a strict audience mismatch, or no unit for its unit type) gets the
+  default and is no longer exposed by `variable_value()`, so exposure counts
+  for such experiments can drop. `treatment()` still exposes it. An override to
+  a variant the experiment does not have now makes that experiment the winner
+  with the default value and an exposure, instead of falling through to a
+  later experiment's value. An override set before its experiment is loaded
+  now binds to that experiment once a refresh brings it in, so the value and
+  the exposure (id, unit type) come from the loaded experiment, whatever its
+  id; if it was already exposed before the refresh, it is exposed once more
+  with that data. An override already bound to an experiment that leaves and
+  returns unchanged is not exposed again. `variable_value()` and `treatment()`
+  return the value and variant they exposed even when an exposure event
+  handler changes overrides or refreshes the context.
+
+## 1.0.0 (2026-11-16)
 
 ### Added
 
