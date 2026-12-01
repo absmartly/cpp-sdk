@@ -95,6 +95,7 @@ int main() {
     client_config.api_key = "YOUR_API_KEY";
     client_config.application = "website";
     client_config.environment = "production";
+    client_config.application_version = "100204"; // optional, sent as X-Application-Version
     auto sdk = absmartly::SDK::create_simple(client_config);
 
     absmartly::ContextConfig ctx_config;
@@ -106,6 +107,10 @@ int main() {
     return 0;
 }
 ```
+
+`application_version` is sent as `X-Application-Version` with every request.
+The collector reads it as a whole number, so only 1 to 18 digits are sent
+as-is; anything else, such as `"2.4.1"`, or no version, is sent as `0`.
 
 #### Alternative: Using Configuration Objects
 
@@ -478,6 +483,16 @@ one. Likewise a holdout without a `name` publishes its exposure with an empty
 name, where javascript-sdk leaves the name out.
 
 Payloads without holdouts behave exactly as before.
+
+### Containment Operators
+
+`in` and its alias `contains` take the haystack first, then the needle: a list
+contains an equal element, a string contains a substring, and an object
+contains a key. A null haystack or needle gives no match.
+
+```cpp
+// {"contains": [{"var": "tags"}, {"value": "beta"}]} matches tags ["beta", "pro"]
+```
 
 ### Semantic Version Operators
 

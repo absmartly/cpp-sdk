@@ -2211,6 +2211,40 @@ TEST_CASE("Holdouts: a refresh that adds a holdout to the coverage re-resolves t
                                 holdout_exposure(11, "holdout_b", 1), holdout_exposure(12, "holdout_a", 0)});
 }
 
+TEST_CASE("Holdouts: a refresh that swaps the covering holdout re-resolves the assignment",
+          "[holdouts][refresh]") {
+    // Same count and iteration, different id: a new coverage, so the unit is re-decided against
+    // holdout 12, which holds it out, and only holdout 12 is newly exposed.
+    const auto not_holding_out = new_holdout(11, "holdout_b", HOLDOUT_B_SEED_HI, HOLDOUT_B_SEED_LO);
+    const auto holding_out = new_holdout(12, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    const auto experiment = new_experiment(1, "exp_coverage_swaps");
+    Context context(config_with(UID), data_of({not_holding_out, holding_out}, {covered_by(experiment, {11})}));
+
+    REQUIRE(context.treatment("exp_coverage_swaps") == NORMAL_VARIANT);
+    context.refresh(data_of({not_holding_out, holding_out}, {covered_by(experiment, {12})}));
+    REQUIRE(context.peek("exp_coverage_swaps") == 0);
+    REQUIRE(context.treatment("exp_coverage_swaps") == 0);
+    require_published(context, {own_exposure(1, "exp_coverage_swaps", NORMAL_VARIANT),
+                                holdout_exposure(11, "holdout_b", 1), holdout_exposure(12, "holdout_a", 0)});
+}
+
+TEST_CASE("Holdouts: a held-out variable winner whose holdout is already exposed publishes nothing",
+          "[holdouts][variables]") {
+    // treatment() of A exposes holdout 11. B, held out by the same holdout, then wins its key as
+    // the fallback with no new holdout exposure; it must still publish no exposure of its own.
+    const auto holdout = new_holdout(11, "holdout_a", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
+    auto logger = std::make_shared<ExposureLog>();
+    Context context(config_with(UID),
+                    data_of({holdout}, {covered_by(new_experiment(1, "exp_a"), {11}),
+                                        with_variables(covered_by(new_experiment(2, "exp_b"), {11}), "color")}),
+                    logger);
+
+    REQUIRE(context.treatment("exp_a") == 0);
+    REQUIRE(context.variable_value("color", "default") == "control");
+    REQUIRE(logger->exposures.size() == 1);
+    require_published(context, {holdout_exposure(11, "holdout_a", 0)});
+}
+
 TEST_CASE("Holdouts: a logger that refreshes with the context's own data during variable_value keeps it",
           "[holdouts][logger][refresh][variables]") {
     auto first = with_variables(new_experiment(1, "exp_first"), "color");

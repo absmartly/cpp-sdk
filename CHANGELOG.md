@@ -21,6 +21,24 @@
   if its variant lacks the key). `variable_value()` publishes the holdout
   exposures of every candidate it checks, and the winner's own exposure only
   when the winner is not held out. `peek_variable_value()` publishes nothing.
+- `contains` operator, an alias of `in`, so the app can start sending
+  `contains`. The C++ evaluator has registered `contains` as the same
+  operator as `in` (haystack first, then needle) since 1.0.0; 1.1.0 documents
+  it and tests every `in` case through both names. `in` is unchanged.
+- `ClientConfig::application_version`: the application version sent as
+  `X-Application-Version`. A whole number of 1 to 18 digits is sent as-is;
+  anything else (such as `2.4.1`) is sent as `0`, as in java-sdk and
+  javascript-sdk. `ClientConfig` keeps its 1.0.0 four-element
+  structured-binding shape.
+
+### Fixed
+
+- **`X-Application-Version` was always `0`.** Every 1.0.x client sent
+  `X-Application-Version: 0` on context fetches and publishes, and there was no
+  option to set it, so the collector could not attribute events to an
+  application version. This affects every C++ SDK user who reports on or
+  targets application versions; set `ClientConfig::application_version` to
+  send yours. Clients that leave it empty still send `0`.
 
 ### Notes
 
@@ -30,14 +48,19 @@
   structured-binding shapes (1 and 19 elements); reach `holdouts`,
   `holdoutIds` and `holdoutType` by name. A type derived from either one has
   no such shape: a structured binding of it now binds every member (2 and 21
-  names). Code that aggregate-initializes `ExperimentData` or `ContextData`
-  positionally still compiles, but `-Wextra` reports the appended fields as
-  missing initializers.
+  names). The same holds for `ClientConfig` (4 elements; `application_version`
+  by name). Code that aggregate-initializes `ExperimentData`, `ContextData` or
+  `ClientConfig` positionally still compiles, but `-Wextra` reports the
+  appended fields as missing initializers.
 
-- Cached reads cost the same as in 1.0.1 or less, but the first resolution of
-  each experiment is slightly slower without holdouts (measured on GCC 15.2,
-  aarch64: first `peek()` 295 to 304 ns, first `treatment()` 2,168 to
-  2,184 ns), because each cached assignment is 24 bytes larger.
+- Cached reads cost the same as in 1.0.1 or less. Measured with GCC 15.2 on
+  aarch64 with 50 experiments and no holdouts, other paths are slower: the
+  first resolution of each experiment by about 2-3% (first `peek()` 295 to
+  304 ns, first `treatment()` 2,168 to 2,184 ns, with the same allocation
+  count), partly from the 24-byte larger cached assignment and partly from
+  the holdout checks; and `refresh()` by about 12% (112 to 126 us, 151 more
+  allocations), because it copies the new payload into fresh storage before
+  installing it (see below).
 
 - `refresh()` copies and indexes the new payload before installing it, so a
   `std::bad_alloc` while doing so leaves the previous data installed and
