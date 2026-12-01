@@ -179,6 +179,25 @@ TEST_CASE("Switchback ordered JSON model keeps declared source order and default
     REQUIRE(e.switchbackEstimand.empty());
 }
 
+TEST_CASE("Switchback model: randomizationType alone is decoded, every other field defaulted", "[switchback][models]") {
+    // No switchback* member at all: the decoder's fast skip must still read randomizationType.
+    const auto lone = json::parse(R"({"id":1,"name":"s","unitType":"u","iteration":1,"seedHi":0,"seedLo":0,)"
+                                  R"("randomizationType":"switchback"})");
+    for (const bool ordered : {false, true}) {
+        INFO(ordered);
+        ExperimentData e;
+        e.switchbackEstimand = "stale";
+        if (ordered) {
+            ordered_json(lone).get_to(e);
+        } else {
+            lone.get_to(e);
+        }
+        REQUIRE(e.randomizationType == "switchback");
+        REQUIRE(e.switchbackClusters.is_null());
+        REQUIRE(e.switchbackEstimand.empty());
+    }
+}
+
 TEST_CASE("Switchback ordered JSON model decodes a lone experiment in served order", "[switchback][models]") {
     const auto experiment = ordered_json::parse(
         R"({"id":1,"name":"s","unitType":"u","iteration":1,"seedHi":0,"seedLo":0,"switchbackClusters":{"z_unit":"a","a_unit":"b","m_unit":"c"}})");

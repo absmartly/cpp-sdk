@@ -322,6 +322,14 @@ inline void decode_switchback(const nlohmann::json& j, ExperimentData& e) {
     if (!j.is_object()) {
         return;
     }
+    // An ordinary experiment has none of these keys. nlohmann::json keeps object members sorted,
+    // so two ordered lookups decide that instead of ten finds.
+    const auto& members = j.get_ref<const nlohmann::json::object_t&>();
+    const auto first_switchback = members.lower_bound("switchback");
+    if (members.find("randomizationType") == members.end() &&
+        (first_switchback == members.end() || first_switchback->first.compare(0, 10, "switchback") != 0)) {
+        return;
+    }
     const auto string_field = [&j](const char* name, std::string& out) {
         const auto it = j.find(name);
         if (it != j.end() && it->is_string()) {

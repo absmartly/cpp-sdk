@@ -6,6 +6,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(Catch2)
 
 add_executable(absmartly_tests
+  released_bindings_test.cpp
   murmur3_test.cpp
   md5_test.cpp
   variant_assigner_test.cpp
