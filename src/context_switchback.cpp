@@ -81,6 +81,11 @@ void Context::retire_replaced_switchbacks() {
     }
 }
 
+int Context::switchback_peek(const std::string& experiment_name) {
+    std::optional<int64_t> now;
+    return get_or_create_assignment(experiment_name, now).variant;
+}
+
 int Context::switchback_treatment(const std::string& experiment_name) {
     std::optional<int64_t> now;
     auto& assignment = get_or_create_assignment(experiment_name, now);

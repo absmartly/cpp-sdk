@@ -549,7 +549,8 @@ fields); there is nothing to call.
   not supported:** the arm cached at that first read stays for the rest of the
   period, whether the change comes before the exposure or before a re-queued
   one, and the new value takes effect in the next period. Set cluster
-  attributes before the first read of a period. A refresh
+  attributes before the first read of a period. A refresh that changes only
+  `audienceStrict` re-resolves the current period. A refresh
   that changes the cluster map, the allowed values, the grid or the design
   starts over; changes to the burn-in, burn-out, carryover and estimand fields
   do not. The exposure and publish payloads carry no new fields, and attributes

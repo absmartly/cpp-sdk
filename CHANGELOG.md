@@ -1,5 +1,60 @@
 # Changelog
 
+## 1.2.0 (unreleased)
+
+### Added
+
+- Switchback experiments (R33, cluster-defined), ported from java-sdk#15. New
+  `ExperimentData` fields, appended last and empty by default:
+  `randomizationType`, `switchbackClusters` (an `nlohmann::ordered_json`, so the
+  served unit type order is kept), `switchbackClusterValues`,
+  `switchbackStartAt`, `switchbackPeriodMs`, `switchbackCarryoverDurationMs`,
+  `switchbackBurnInDurationMs`, `switchbackBurnOutDurationMs`,
+  `switchbackDesignType` and `switchbackEstimand`; `from_json`/`to_json`
+  overloads for `nlohmann::ordered_json` on `ExperimentData` and `ContextData`;
+  and `assign_switchback()`/`switchback_permutation()` in
+  `absmartly/switchback.h`, pinned by the platform golden vectors. A switchback
+  serves the variant of the cluster its linked units' attribute selects in the
+  current period. Its exposure is queued once per period under the serving
+  unit, and again only when a change re-queues it (for example an audience,
+  rule, custom or full-on change). Holdouts never apply to a switchback, and
+  it competes for a shared variable key like any other experiment. Payloads
+  without switchbacks assign and publish exactly as in 1.1.0.
+- The SDK's client decodes a payload that has a cluster map, or any `\u`
+  escape (which could spell the `switchbackClusters` key), through
+  `ordered_json`.
+
+### Notes
+
+- A JSON integer attribute value keys a switchback cluster by its decimal text,
+  and every floating-point value (`3.0` included) gives no cluster, as in
+  java-sdk and the Collector. Since `nlohmann::json` keeps `3` and `3.0` apart,
+  no rounding applies here (unlike javascript-sdk, which cannot tell them apart).
+- A switchback exposure is stamped with the clock reading of the call that
+  exposes it, which is also the reading that chose its period, as in java-sdk;
+  unit experiments are still stamped when the exposure is queued.
+- Changing a switchback cluster attribute mid-period is not supported, as in
+  java-sdk and the Collector: the arm cached at the period's first read stays
+  for that period, before the exposure or a re-queued one, and the new value
+  applies from the next period. Set cluster attributes before the first read.
+- A refresh that changes only `audienceStrict` re-resolves a cached switchback
+  for the current period (java-sdk keeps it until the period ends). The
+  unit-experiment cache behaves as in 1.1.0.
+- `ContextData` and `ExperimentData` keep their 1.0.0 structured-binding shapes
+  (1 and 19 elements); reach the switchback fields by name. The new fields grow
+  `ExperimentData` (384 to 608 bytes with GCC 15.2) and the `Context` layout;
+  rebuild everything that includes the SDK headers when upgrading.
+- Without a switchback in the payload, reads take the 1.1.0 code path; the
+  only addition on a cached read is one null check. Measured with GCC 15.2 on
+  aarch64, Release, 50 experiments, median of 9 interleaved runs (1.1.0 vs
+  1.2.0): cached `treatment()` 51.7 vs 52.6 ns, cached `peek()` 51.0 vs
+  52.1 ns (51.5 vs 51.6 ns and 51.2 vs 51.6 ns with functions aligned to 64
+  bytes, so the difference is within code-placement noise), cached
+  `variable_value()` 71.0 vs 70.4 ns, first `treatment()` of an experiment
+  2,161 vs 2,189 ns, first `peek()` 298 vs 297 ns. Copying the larger
+  `ExperimentData` makes constructing a `Context` about 3% slower (83.9 to
+  86.5 us) and `refresh()` about 3% slower (81.3 to 83.5 us).
+
 ## 1.1.0 (2026-12-01)
 
 ### Added

@@ -301,10 +301,7 @@ int Context::treatment(const std::string& experiment_name) {
     const int variant = assignment.variant;
 
     if (!assignment.exposed) {
-        // Only an exposure runs the event logger, which may call back in and load a switchback.
-        const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
-        assignment.exposed = true;
-        trigger_exposures(experiment_name, assignment);
+        expose_unit(experiment_name, assignment);
     }
 
     return variant;
@@ -314,8 +311,7 @@ int Context::peek(const std::string& experiment_name) {
     check_ready(true);
 
     if (switchbacks_) {
-        std::optional<int64_t> now;
-        return get_or_create_assignment(experiment_name, now).variant;
+        return switchback_peek(experiment_name);
     }
     return get_or_create_assignment(experiment_name).variant;
 }
@@ -888,7 +884,16 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
     return assignments_[experiment_name];
 }
 
-void Context::trigger_exposures(const std::string& experiment_name, const Assignment& assignment) {
+// Never inlined, so treatment()'s cached path keeps no address-taken local (and no stack canary).
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+void Context::expose_unit(const std::string& experiment_name, Assignment& assignment) {
+    // Only an exposure runs the event logger, which may call back in and load a switchback.
+    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
+    assignment.exposed = true;
     trigger_exposures(experiment_name, assignment, std::nullopt);
 }
 

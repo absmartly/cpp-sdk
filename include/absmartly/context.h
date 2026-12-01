@@ -177,7 +177,7 @@ private:
                                                                    std::optional<int64_t>& now);
     void queue_exposure(const std::string& experiment_name, const Assignment& assignment,
                         const std::optional<int64_t>& now);
-    void trigger_exposures(const std::string& experiment_name, const Assignment& assignment);
+    void expose_unit(const std::string& experiment_name, Assignment& assignment);
     void trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
                            const std::optional<int64_t>& now);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment);
@@ -261,8 +261,9 @@ private:
 
     // Switchback experiments (src/context_switchback.cpp). A call reads the clock at most once,
     // when it first meets a switchback, and resolves and exposes every switchback at that reading.
-    // treatment() once a switchback has been loaded; out of line, off the unit path.
+    // treatment() and peek() once a switchback has been loaded; out of line, off the unit path.
     int switchback_treatment(const std::string& experiment_name);
+    int switchback_peek(const std::string& experiment_name);
     Assignment& get_or_create_assignment(const std::string& experiment_name, std::optional<int64_t>& now);
     Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment,
                                          std::optional<int64_t>& now);
