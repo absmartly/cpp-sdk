@@ -108,6 +108,10 @@ TEST_CASE("Client: ClientConfig keeps its 1.0.0 structured-binding and initializ
     auto&& [rvalue_endpoint, r1, r2, rvalue_environment] = std::move(config);
     REQUIRE(&rvalue_endpoint == &config.endpoint);
     REQUIRE(&rvalue_environment == &config.environment);
+    const ClientConfig const_config{"https://c/v1", "ck", "capp", "cenv"};
+    auto&& [const_rvalue_endpoint, cr1, cr2, const_rvalue_environment] = std::move(const_config);
+    REQUIRE(&const_rvalue_endpoint == &const_config.endpoint);
+    REQUIRE(&const_rvalue_environment == &const_config.environment);
     auto [moved_endpoint, m1, m2, m3] = std::move(config);
     REQUIRE(moved_endpoint == "https://e/v1");
 }
