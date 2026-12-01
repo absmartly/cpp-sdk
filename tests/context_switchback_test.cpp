@@ -6,6 +6,7 @@
 #include "switchback_support.h"
 
 #include <algorithm>
+#include <atomic>
 
 using namespace sbtest;
 
@@ -675,6 +676,16 @@ TEST_CASE("Switchback: an audience edit that leaves the unit's result unchanged 
         REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience);
     }
     REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", expected, ANCHOR + HOUR + 5, flags)}));
+}
+
+TEST_CASE("Switchback: an unparseable strict audience is no mismatch", "[switchback][context][audience]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto experiment = switchback(2, HOUR);
+    experiment.audience = "{not json";
+    experiment.audienceStrict = true;
+    auto context = create(data_of({experiment}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", EXPECTED_2_ARMS[1], ANCHOR + HOUR + 5)}));
 }
 
 TEST_CASE("Switchback: an identical audience after a refresh keeps the cached slot", "[switchback][context][audience][refresh]") {
@@ -1666,4 +1677,40 @@ TEST_CASE("Switchback: the released Assignment positional initializer still bind
                           false, false, "", 0, false, {0, 1}, {}, false, 0, false, pins};
     REQUIRE(assignment.holdouts == pins);
     REQUIRE_FALSE(assignment.switchback);
+}
+
+namespace {
+std::atomic<long> audience_allocations{0};
+void count_audience_allocation() { ++audience_allocations; }
+}
+
+TEST_CASE("Switchback: an unchanged audience after a refresh is not evaluated again", "[switchback][context][audience][cost]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    // A long audience, so evaluating it costs allocations a plain cached read never makes.
+    std::string filter = R"({"filter":[)";
+    for (int i = 0; i < 32; ++i) filter += std::string(i ? "," : "") + R"({"eq":[{"var":"tier"},{"value":"gold"}]})";
+    filter += "]}";
+    auto experiment = switchback(2, HOUR);
+    experiment.audience = filter;
+    auto context = create(data_of({experiment}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    const auto read_allocations = [&] {
+        audience_allocations = 0;
+        allocation_observer = &count_audience_allocation;
+        const int variant = context->treatment("exp_sb");
+        allocation_observer = nullptr;
+        REQUIRE(variant == EXPECTED_2_ARMS[1]);
+        return audience_allocations.load();
+    };
+    context->refresh(data_of({experiment}));
+    const long identical = read_allocations();
+    // The same refresh with an edited, equivalent audience must evaluate it to see the result is
+    // unchanged; the identical one only compares, so it costs less.
+    auto reformatted = experiment;
+    reformatted.audience = filter + " ";
+    context->refresh(data_of({reformatted}));
+    const long edited = read_allocations();
+    INFO("identical " << identical << " edited " << edited);
+    REQUIRE(identical < edited);
+    REQUIRE(context->pending() == 1);
 }
