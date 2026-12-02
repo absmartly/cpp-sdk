@@ -531,11 +531,14 @@ fields); there is nothing to call.
   applies.
 - Otherwise the precedence is: override, assignment rule (a `split` rule
   randomises the serving unit), strict audience mismatch, full-on, then the
-  schedule. Before `switchbackStartAt`, or with an unservable schedule (an
-  anchor that is not hour-aligned, a period that is not positive, fewer than two
-  arms), the result is variant 0 with no exposure. A traffic miss on the serving
-  unit is recorded as ineligible, then a custom assignment, then the draw for
-  the period `floor((now - switchbackStartAt) / switchbackPeriodMs)`.
+  schedule. Only the schedule needs a period, so an override, a matching rule, a
+  strict audience mismatch and full-on apply (and are exposed) at any time. When
+  the schedule is reached before `switchbackStartAt`, or with an unservable
+  schedule (an anchor that is not hour-aligned, a period that is not positive,
+  fewer than two arms), the result is variant 0 with no exposure. A traffic miss
+  on the serving unit is recorded as ineligible, then a custom assignment, then
+  the draw for the period `floor((now - switchbackStartAt) /
+  switchbackPeriodMs)`.
 - Holdouts never apply to a switchback.
 - A switchback competes for a variable key like any other experiment (see
   Shared variable keys): the first candidate the unit is in wins, and if its
