@@ -1735,6 +1735,9 @@ TEST_CASE("Switchback: an unchanged audience after a refresh is not evaluated ag
     context->refresh(data_of({reformatted}));
     const long edited = read_allocations();
     INFO("identical " << identical << " edited " << edited);
-    REQUIRE(identical < edited);
+    // Comparing an unchanged audience copies and parses nothing (a plain cached read allocates
+    // once); evaluating one parses the filter.
+    REQUIRE(identical <= 1);
+    REQUIRE(identical * 4 < edited);
     REQUIRE(context->pending() == 1);
 }
