@@ -1856,8 +1856,7 @@ TEST_CASE("Switchback: a rule or override winner never serializes the audience",
         REQUIRE(context->pending() == 1);
     }
     SECTION("ineligible cluster, repeated reads and an attribute write") {
-        // A linked unit without a cluster value: silent control, audience never consulted.
-        auto context = std::make_unique<Context>(units({{UNIT_TYPE, UID}}), data_of({broken}));
+            auto context = std::make_unique<Context>(units({{UNIT_TYPE, UID}}), data_of({broken}));
         for (int i = 0; i < 3; ++i) REQUIRE(context->treatment("exp_sb") == 0);
         context->set_attribute("tier", "gold");
         REQUIRE(context->treatment("exp_sb") == 0);
@@ -1949,9 +1948,7 @@ TEST_CASE("Switchback: a refresh that changes an object audience serializes it o
                            << " string " << unchanged_string << "; dump " << one_dump << " copy " << one_copy);
     REQUIRE(one_dump > 0);
     REQUIRE(one_copy > 0);
-    // The object's text is serialized once and moved into the slot; the string's is copied.
     REQUIRE(as_object - as_string == one_dump - one_copy);
-    // The string edit's read is the evaluation of the edited filter plus one copy into the slot.
     const auto attributes = json{{CLUSTER_PATH, CLUSTER_KEY}};
     AudienceMatcher matcher;
     const std::string edited_text = edited.dump();
@@ -1987,7 +1984,6 @@ TEST_CASE("Switchback: a kept slot adopts an edited object audience", "[switchba
     experiment.audience = json::parse(R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]}]})");
     auto context = create(data_of({experiment}));
     REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
-    // A matching edit keeps the slot and stores the edited text, so the next load compares to it.
     auto edited = experiment;
     edited.audience = json::parse(R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]},{"value":true}]})");
     context->refresh(data_of({edited}));
@@ -1997,7 +1993,6 @@ TEST_CASE("Switchback: a kept slot adopts an edited object audience", "[switchba
 }
 
 TEST_CASE("Switchback: an attribute write is checked against the edited object audience", "[switchback][context][audience]") {
-    // The kept slot must evaluate the edited audience, not the one it was resolved against.
     ClockScope clock(ANCHOR + HOUR + 5);
     REQUIRE(EXPECTED_2_ARMS[1] == 1);
     auto experiment = switchback(2, HOUR);

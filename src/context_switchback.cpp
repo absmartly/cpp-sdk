@@ -185,11 +185,9 @@ static SwitchbackServing read_serving(const SwitchbackIndex& switchback, const s
     return serving;
 }
 
-// Whether resolving the slot evaluated the audience: only an eligible cluster's resolution gets
-// that far, and a matching rule wins before it. An override slot returns before its cache-hit
-// audience check, so this need not exclude it.
+// A resolution stamps the audience only once it reaches it; bypassed paths leave zero.
 bool Context::audience_consulted(const internal::SwitchbackSlot& slot) {
-    return slot.serving.status == SwitchbackServing::Status::Eligible && !slot.assignment.rule_override;
+    return slot.audience_data_seq != 0;
 }
 
 Assignment& Context::switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
@@ -304,7 +302,6 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.has_variables = true;
     }
     assignment.exposed = slot.silent;
-    if (audience_consulted(slot)) slot.audience_data_seq = data_seq_;
 
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);
@@ -363,6 +360,7 @@ void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& ex
 
     // Serialized once: evaluated now and kept for the cache's refresh and attribute checks.
     slot.audience = audience_string(data.audience);
+    slot.audience_data_seq = data_seq_;
     assignment.audience_mismatch = audience_mismatch_for(slot.audience);
     if (data.audienceStrict && assignment.audience_mismatch) {
         // Recorded like a unit experiment's strict mismatch: control, not assigned.
