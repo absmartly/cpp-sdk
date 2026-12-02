@@ -164,7 +164,7 @@ struct ContextTestAccess {
         return slot->second.audience_data_seq == context.data_seq_;
     }
     // The audience the current slot was last checked against.
-    static nlohmann::json slot_audience(Context& context, const std::string& name) {
+    static std::string slot_audience(Context& context, const std::string& name) {
         const auto index = context.index_.find(name);
         REQUIRE(index != context.index_.end());
         const auto epoch = context.switchbacks_->epochs.find(name);

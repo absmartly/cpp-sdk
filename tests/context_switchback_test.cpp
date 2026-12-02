@@ -672,7 +672,7 @@ TEST_CASE("Switchback: an audience edit that leaves the unit's result unchanged 
         context->refresh(data_of({edited}));
         TestClock::now += 1;
         REQUIRE(context->treatment("exp_sb") == expected);
-        REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience);
+        REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience.get<std::string>());
     }
     REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", expected, ANCHOR + HOUR + 5, flags)}));
 }
@@ -1627,7 +1627,6 @@ TEST_CASE("Switchback: a cached read after a same-rules refresh stamps the rules
     experiment.assignmentRules = ASSIGN_VARIANT_1;
     auto context = create(data_of({experiment}));
     REQUIRE(context->treatment("exp_sb") == 1);
-    // A new slot is stamped against the load it was resolved under.
     REQUIRE(ContextTestAccess::rules_checked_this_load(*context, "exp_sb"));
     context->refresh(data_of({experiment}));
     REQUIRE_FALSE(ContextTestAccess::rules_checked_this_load(*context, "exp_sb"));
@@ -1739,5 +1738,73 @@ TEST_CASE("Switchback: an unchanged audience after a refresh is not evaluated ag
     // once); evaluating one parses the filter.
     REQUIRE(identical <= 1);
     REQUIRE(identical * 4 < edited);
+    // After an attribute write too, the edit's evaluation is reused: the filter is parsed once.
+    context->set_attribute("other", 1);
+    auto spaced_again = experiment;
+    spaced_again.audience = filter + "  ";
+    context->refresh(data_of({spaced_again}));
+    const long edited_after_write = read_allocations();
+    INFO("edited after a write " << edited_after_write);
+    REQUIRE(edited_after_write < 2 * edited - identical);
     REQUIRE(context->pending() == 1);
+}
+
+TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {
+    // For UID, traffic seed (1, -1229392769) hashes to 0xCCCCCCCC: exactly 0.8 on java-sdk's and
+    // the Collector's 1/0xffffffff scale (the second bucket of 80/20), 0.79999999981 on 1/2^32.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    REQUIRE(EXPECTED_2_ARMS[1] == 1);
+    SECTION("traffic") {
+        auto experiment = switchback(2, HOUR);
+        experiment.trafficSplit = {0.8, 0.2};
+        experiment.trafficSeedHi = 1;
+        experiment.trafficSeedLo = -1229392769;
+        auto context = create(data_of({experiment}));
+        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", EXPECTED_2_ARMS[1], ANCHOR + HOUR + 5)}));
+    }
+    SECTION("split rule") {
+        auto experiment = switchback(2, HOUR);
+        experiment.seedHi = 1;
+        experiment.seedLo = -1229392769;
+        experiment.assignmentRules = R"({"rules":[{"type":"split","environments":[],"percentages":"80/20"}]})";
+        auto context = create(data_of({experiment}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 1, ANCHOR + HOUR + 5, RULE)}));
+    }
+}
+
+TEST_CASE("Switchback: an audience edit the matcher reads differently re-resolves even when JSON-equal",
+          "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    REQUIRE(EXPECTED_2_ARMS[1] == 1);
+    // -0.0 and 0.0 compare equal as JSON but the matcher compares "-0" and "0" with the string "0".
+    auto strict = switchback(2, HOUR);
+    strict.audience = json::parse(R"({"filter":[{"eq":[{"var":"tier"},{"value":-0.0}]}]})");
+    strict.audienceStrict = true;
+    auto edited = strict;
+    edited.audience = json::parse(R"({"filter":[{"eq":[{"var":"tier"},{"value":0.0}]}]})");
+    REQUIRE(strict.audience == edited.audience);
+    auto context = create(data_of({strict}));
+    context->set_attribute("tier", "0");
+    TestClock::now += 1;
+    const int before = context->treatment("exp_sb");
+    auto fresh = create(data_of({edited}));
+    fresh->set_attribute("tier", "0");
+    const int expected = fresh->peek("exp_sb");
+    REQUIRE(before != expected);
+    context->refresh(data_of({edited}));
+    REQUIRE(context->treatment("exp_sb") == expected);
+}
+
+TEST_CASE("Switchback: a unit experiment's split rule keeps the released scale at a bucket boundary",
+          "[switchback][context][rules][compat]") {
+    // The same boundary hash under 1.1.0's 1/2^32 scale stays in the first bucket of 80/20.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto experiment = as_unit(switchback(2, HOUR));
+    experiment.seedHi = 1;
+    experiment.seedLo = -1229392769;
+    experiment.assignmentRules = R"({"rules":[{"type":"split","environments":[],"percentages":"80/20"}]})";
+    auto context = create(data_of({experiment}));
+    REQUIRE(context->treatment("exp_sb") == 0);
 }

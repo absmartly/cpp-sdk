@@ -538,7 +538,8 @@ fields); there is nothing to call.
   fewer than two arms), the result is variant 0 with no exposure. A traffic miss
   on the serving unit is recorded as ineligible, then a custom assignment, then
   the draw for the period `floor((now - switchbackStartAt) /
-  switchbackPeriodMs)`.
+  switchbackPeriodMs)`. Traffic and split-rule buckets use the Collector's
+  1/0xffffffff probability scale.
 - Holdouts never apply to a switchback.
 - A switchback competes for a variable key like any other experiment (see
   Shared variable keys): the first candidate the unit is in wins, and if its

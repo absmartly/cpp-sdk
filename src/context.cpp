@@ -1192,8 +1192,12 @@ std::optional<RuleResolution> Context::resolve_rule(const ExperimentIndex& exper
         assigner_it = assigners_.emplace(unit_type, VariantAssigner(hashed)).first;
     }
     // The experiment's own seed: a rule whose split equals the experiment's keeps every
-    // unit on the variant it would have had anyway.
-    return RuleResolution{assigner_it->second.assign(action->split, data.seedHi, data.seedLo), false};
+    // unit on the variant it would have had anyway. A switchback uses the reference scale, as
+    // the Collector; unit experiments keep their released scale.
+    const auto& assigner = assigner_it->second;
+    return RuleResolution{experiment.switchback ? assigner.assign_holdout(action->split, data.seedHi, data.seedLo)
+                                                : assigner.assign(action->split, data.seedHi, data.seedLo),
+                          false};
 }
 
 bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assignment) {

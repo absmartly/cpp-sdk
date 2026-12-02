@@ -56,4 +56,4 @@ static_assert(std::tuple_size_v<absmartly::ContextData> == 1);
     return e.id == 1 && c.experiments.empty();
 }
 
-} // namespace
+}

@@ -831,14 +831,31 @@ struct Oracle {
         const int64_t anchor = -internal::floor_div(-*e.switchbackStartAt, HOUR) * HOUR;
         return now < anchor ? NO_PERIOD : internal::floor_div(now - anchor, *e.switchbackPeriodMs);
     }
+    // The Collector's traffic bucket, transcribed rather than calling the SDK's VariantAssigner:
+    // murmur3_32 over le32(seedLo) ++ le32(seedHi) ++ le32(murmur3_32(hashed uid)), scaled by
+    // 1/0xffffffff, then the first split bucket whose cumulative sum exceeds it.
+    static int traffic_bucket(const ExperimentData& e, const std::string& uid) {
+        const std::string hashed = hash_unit(uid);
+        const uint32_t unit = murmur3_32(reinterpret_cast<const uint8_t*>(hashed.data()), hashed.size(), 0);
+        uint8_t buffer[12];
+        const uint32_t words[3] = {static_cast<uint32_t>(e.trafficSeedLo), static_cast<uint32_t>(e.trafficSeedHi), unit};
+        for (int w = 0; w < 3; ++w) {
+            for (int b = 0; b < 4; ++b) buffer[w * 4 + b] = static_cast<uint8_t>(words[w] >> (8 * b));
+        }
+        const double probability = murmur3_32(buffer, sizeof(buffer), 0) * (1.0 / 0xffffffffU);
+        double sum = 0;
+        for (size_t i = 0; i < e.trafficSplit.size(); ++i) {
+            sum += e.trafficSplit[i];
+            if (probability < sum) return static_cast<int>(i);
+        }
+        return static_cast<int>(e.trafficSplit.size()) - 1;
+    }
     // {variant, eligible}
     static std::pair<int, bool> evaluate(const ExperimentData& e, const std::string& uid,
                                          const std::optional<std::string>& key, int64_t now) {
         const int64_t p = period(e, now);
         if (!key || p == NO_PERIOD) return {0, false};
-        if (VariantAssigner(hash_unit(uid)).assign(e.trafficSplit, e.trafficSeedHi, e.trafficSeedLo) != 1) {
-            return {0, false};
-        }
+        if (traffic_bucket(e, uid) != 1) return {0, false};
         return {assign_switchback(*key, p, seed_of(e.seedHi, e.seedLo), static_cast<int>(e.split.size())), true};
     }
 };

@@ -238,12 +238,17 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // produced it and an edit that changes nothing exposes nothing again.
             bool audience_current = true;
             if (slot.audience_data_seq != data_seq_) {
-                const bool changed = data.audience != slot.audience;
+                // A decoded audience is a string: compare it in place, without a copy.
+                const bool changed = data.audience.is_string()
+                                         ? data.audience.get_ref<const std::string&>() != slot.audience
+                                         : audience_string(data.audience) != slot.audience;
                 if (changed && audience_consulted(slot)) {
                     audience_current = audience_mismatch_for(data) == existing.audience_mismatch;
+                    // That evaluation used the current attributes: audience_matches need not repeat it.
+                    if (audience_current) existing.attrs_seq = attrs_seq_;
                 }
                 if (audience_current) {
-                    if (changed) slot.audience = data.audience;
+                    if (changed) slot.audience = audience_string(data.audience);
                     slot.audience_data_seq = data_seq_;
                 }
             }
@@ -264,7 +269,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
     SwitchbackSlot slot;
     slot.custom = custom;
     slot.audience_strict = data.audienceStrict;
-    slot.audience = data.audience;
+    slot.audience = audience_string(data.audience);
     slot.audience_data_seq = data_seq_;
     // Within a slot the serving unit and cluster key are read once: a slot rebuilt in the same
     // epoch keeps them, unless no linked unit was set then.
@@ -373,7 +378,9 @@ void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& ex
 
     const std::string hashed = unit_hash(assignment.unit_type);
     const auto assigner_it = assigners_.try_emplace(assignment.unit_type, hashed).first;
-    if (assigner_it->second.assign(data.trafficSplit, data.trafficSeedHi, data.trafficSeedLo) != 1) {
+    // The reference scale (1/0xffffffff, as java-sdk and the Collector), not assign()'s 1/2^32,
+    // so a hash on a bucket boundary is admitted as the Collector admits it.
+    if (assigner_it->second.assign_holdout(data.trafficSplit, data.trafficSeedHi, data.trafficSeedLo) != 1) {
         // A traffic miss on an eligible cluster is recorded, as for a unit experiment.
         assignment.eligible = false;
         return;

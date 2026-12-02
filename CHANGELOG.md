@@ -18,8 +18,12 @@
   current period. Its exposure is queued once per period under the serving
   unit, and again only when a change re-queues it (for example an audience,
   rule, custom or full-on change). Holdouts never apply to a switchback, and
-  it competes for a shared variable key like any other experiment. Payloads
-  without switchbacks assign and publish exactly as in 1.1.0.
+  it competes for a shared variable key like any other experiment. A
+  switchback's traffic and split-rule buckets use java-sdk's and the
+  Collector's 1/0xffffffff scale, so a unit whose hash lands exactly on a
+  bucket boundary is placed as the Collector places it; unit experiments keep
+  their released scale. Payloads without switchbacks assign and publish
+  exactly as in 1.1.0.
 - The SDK's client preserves cluster-map order even when its member name is
   Unicode-escaped. Ordinary payloads still use a single JSON parse.
 

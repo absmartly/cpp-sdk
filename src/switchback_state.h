@@ -34,7 +34,9 @@ struct SwitchbackSlot {
     // attribute sequence miss a refresh that changes only these, so the cache compares them
     // directly; the audience is compared once per data load (audience_data_seq).
     bool audience_strict = false;
-    nlohmann::json audience;
+    // The audience as the matcher reads it: JSON equality would miss edits it observes (-0.0
+    // and 0.0 compare equal but are different operands).
+    std::string audience;
     int audience_data_seq = 0;
     // Nothing is recorded for it: no linked unit, an ineligible cluster, or no draw. Such a slot
     // is created already exposed.
