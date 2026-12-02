@@ -30,9 +30,9 @@ struct SwitchbackSlot {
     SwitchbackServing serving;
     // The custom assignment read when the slot was resolved, consulted or not.
     std::optional<int> custom;
-    // audienceStrict and the audience when the slot was resolved. The identity and the attribute
-    // sequence miss a refresh that changes only these, so the cache compares them directly; the
-    // audience is compared once per data load (audience_data_seq).
+    // audienceStrict and the audience the slot was resolved against. The identity and the
+    // attribute sequence miss a refresh that changes only these, so the cache compares them
+    // directly; the audience is compared once per data load (audience_data_seq).
     bool audience_strict = false;
     nlohmann::json audience;
     int audience_data_seq = 0;

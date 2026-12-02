@@ -238,18 +238,23 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // produced it and an edit that changes nothing exposes nothing again.
             bool audience_current = true;
             if (slot.audience_data_seq != data_seq_) {
-                if (data.audience != slot.audience && audience_consulted(slot)) {
+                const bool changed = data.audience != slot.audience;
+                if (changed && audience_consulted(slot)) {
                     audience_current = audience_mismatch_for(data) == existing.audience_mismatch;
                 }
                 if (audience_current) {
-                    slot.audience = data.audience;
+                    if (changed) slot.audience = data.audience;
                     slot.audience_data_seq = data_seq_;
                 }
             }
+            // audienceStrict decides the arm only where the unit mismatched the audience it was
+            // resolved against (a rule winner never evaluates it), so a strictness edit keeps
+            // every other slot and its exposure.
+            const bool strictness_current =
+                data.audienceStrict == slot.audience_strict || !existing.audience_mismatch;
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
-                data.audienceStrict == slot.audience_strict && audience_current && rules_current &&
-                audience_matches(data, existing)) {
+                strictness_current && audience_current && rules_current && audience_matches(data, existing)) {
                 existing.attrs_seq = attrs_seq_;
                 return existing;
             }

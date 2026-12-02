@@ -360,7 +360,6 @@ nlohmann::json Context::variable_value(const std::string& key, const nlohmann::j
     std::optional<int64_t> now;
     auto [experiment_name, assignment] = variable_assignment(key, &events, now);
     if (events.empty() && (assignment == nullptr || assignment->exposed)) {
-        // Nothing to expose, so no event logger runs.
         if (assignment == nullptr) return default_value;
         auto value_it = assignment->variables.find(key);
         return value_it != assignment->variables.end() ? value_it->second : default_value;

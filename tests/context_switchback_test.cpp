@@ -672,7 +672,6 @@ TEST_CASE("Switchback: an audience edit that leaves the unit's result unchanged 
         context->refresh(data_of({edited}));
         TestClock::now += 1;
         REQUIRE(context->treatment("exp_sb") == expected);
-        // The kept slot adopts the edited audience, so the next load compares against it.
         REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience);
     }
     REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", expected, ANCHOR + HOUR + 5, flags)}));
@@ -695,13 +694,38 @@ TEST_CASE("Switchback: an identical audience after a refresh keeps the cached sl
     strict.audienceStrict = true;
     auto context = create(data_of({strict}));
     REQUIRE(context->treatment("exp_sb") == 0);
-    // The audience is compared once per data load: a new slot is stamped with its load.
     REQUIRE(ContextTestAccess::audience_checked_this_load(*context, "exp_sb"));
     context->refresh(data_of({strict}));
     REQUIRE_FALSE(ContextTestAccess::audience_checked_this_load(*context, "exp_sb"));
     REQUIRE(context->treatment("exp_sb") == 0);
     REQUIRE(ContextTestAccess::audience_checked_this_load(*context, "exp_sb"));
     REQUIRE(context->pending() == 1);
+}
+
+TEST_CASE("Switchback: a strictness-only refresh keeps a slot whose arm it cannot change", "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto base = switchback(2, HOUR);
+    base.audience = STRICT_GOLD_AUDIENCE;
+    int expected = EXPECTED_2_ARMS[1];
+    Flags flags;
+    SECTION("rule winner") {
+        base.assignmentRules = ASSIGN_VARIANT_1;
+        expected = 1;
+        flags = RULE;
+    }
+    SECTION("matched unit") {
+        base.audience = R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]}]})";
+    }
+    auto flipped = base;
+    flipped.audienceStrict = !base.audienceStrict;
+    auto context = create(data_of({base}));
+    REQUIRE(context->treatment("exp_sb") == expected);
+    for (const auto& edited : {flipped, base, flipped}) {
+        context->refresh(data_of({edited}));
+        TestClock::now += 1;
+        REQUIRE(context->treatment("exp_sb") == expected);
+    }
+    REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", expected, ANCHOR + HOUR + 5, flags)}));
 }
 
 TEST_CASE("Switchback: a strict audience mismatch exposure serializes exactly", "[switchback][context][audience]") {

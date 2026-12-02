@@ -551,11 +551,11 @@ fields); there is nothing to call.
   period, whether the change comes before the exposure or before a re-queued
   one, and the new value takes effect in the next period. Set cluster
   attributes before the first read of a period. Where the audience decided the
-  arm, a refresh that changes only `audienceStrict`, or edits the audience so
-  the unit's audience result flips, re-resolves the current period; an audience
-  edit that leaves the result unchanged keeps the cached arm and exposes nothing
-  again. An unchanged override and a period won by a matching rule keep their
-  arm. A refresh
+  arm, a refresh that edits the audience so the unit's audience result flips,
+  or changes `audienceStrict` for a unit that mismatches the audience,
+  re-resolves the current period; any other audience or `audienceStrict` edit
+  keeps the cached arm and exposes nothing again. An unchanged override and a
+  period won by a matching rule keep their arm. A refresh
   that changes the cluster map, the allowed values, the grid or the design
   starts over; changes to the burn-in, burn-out, carryover and estimand fields
   do not. The exposure and publish payloads carry no new fields, and attributes
