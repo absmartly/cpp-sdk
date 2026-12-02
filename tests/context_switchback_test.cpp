@@ -1081,6 +1081,22 @@ TEST_CASE("Switchback: an override is re-resolved when the grid changes", "[swit
                                                store_exposure(1, "exp_sb", 2, ANCHOR + 10, OVERRIDDEN)}));
 }
 
+TEST_CASE("Switchback: a new id or iteration re-exposes an exposed override", "[switchback][context][refresh]") {
+    // An exposed override slot is kept without the per-slot id/iteration check, so only the epoch
+    // identity can start it over.
+    ClockScope clock(ANCHOR + 5);
+    auto original = switchback(2, HOUR);
+    auto edited = original;
+    SECTION("iteration") { edited.iteration = 2; }
+    SECTION("id") { edited.id = 7; }
+    auto context = create(data_of({original}));
+    context->set_override("exp_sb", 1);
+    REQUIRE(context->treatment("exp_sb") == 1);
+    context->refresh(data_of({edited}));
+    REQUIRE(context->treatment("exp_sb") == 1);
+    REQUIRE(context->pending() == 2);
+}
+
 TEST_CASE("Switchback: every identity transition is a new epoch", "[switchback][context][refresh]") {
     ClockScope clock(ANCHOR + 10);
     SECTION("switchback, unit, identical switchback") {

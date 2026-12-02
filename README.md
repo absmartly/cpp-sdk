@@ -559,9 +559,9 @@ fields); there is nothing to call.
   or changes `audienceStrict` for a unit that mismatches the audience,
   re-resolves the current period; any other audience or `audienceStrict` edit
   keeps the cached arm and exposes nothing again. An unchanged override and a
-  period won by a matching rule keep their arm. A refresh
-  that changes the cluster map, the allowed values, the grid or the design
-  starts over; changes to the burn-in, burn-out, carryover and estimand fields
+  period won by a matching rule keep their arm. A refresh that changes the
+  experiment id or iteration, the cluster map, the allowed values, the grid or
+  the design starts over, an exposed override included; changes to the burn-in, burn-out, carryover and estimand fields
   do not. The exposure and publish payloads carry no new fields, and attributes
   are still published with their timestamps.
 - `assign_switchback()` and `switchback_permutation()`
