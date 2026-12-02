@@ -186,10 +186,10 @@ static SwitchbackServing read_serving(const SwitchbackIndex& switchback, const s
 }
 
 // Whether resolving the slot evaluated the audience: only an eligible cluster's resolution gets
-// that far, and a matching rule wins before it.
+// that far, and a matching rule wins before it. An override slot returns before its cache-hit
+// audience check, so this need not exclude it.
 bool Context::audience_consulted(const internal::SwitchbackSlot& slot) {
-    return slot.serving.status == SwitchbackServing::Status::Eligible && !slot.assignment.rule_override &&
-           !slot.assignment.overridden;
+    return slot.serving.status == SwitchbackServing::Status::Eligible && !slot.assignment.rule_override;
 }
 
 Assignment& Context::switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,

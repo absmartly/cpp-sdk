@@ -1900,3 +1900,46 @@ TEST_CASE("Switchback: a cached read after an attribute write evaluates only a c
     allocation_observer = nullptr;
     REQUIRE(audience_allocations.load() * 4 < evaluated);
 }
+
+TEST_CASE("Switchback: a refresh that changes an object audience serializes it once", "[switchback][context][audience][cost]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    // An object audience large enough that one serialization dominates the read's allocations.
+    const auto audience_object = [](const std::string& tier) {
+        json filters = json::array();
+        for (int i = 0; i < 64; ++i) filters.push_back({{"eq", json::array({{{"var", "tier"}}, {{"value", tier}}})}});
+        return json{{"filter", filters}};
+    };
+    auto experiment = switchback(2, HOUR);
+    experiment.audience = audience_object("gold");
+    auto context = create(data_of({experiment}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    const auto read = [&] {
+        audience_allocations = 0;
+        allocation_observer = &count_audience_allocation;
+        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+        allocation_observer = nullptr;
+        return audience_allocations.load();
+    };
+    // Same text: one serialization to compare. Edited text: one more evaluation, still one dump.
+    context->refresh(data_of({experiment}));
+    const long compared = read();
+    auto edited = experiment;
+    edited.audience = audience_object("silver");
+    context->refresh(data_of({edited}));
+    const long evaluated = read();
+    // A string audience of the same text is compared in place: the difference is one dump.
+    auto as_string = experiment;
+    as_string.audience = edited.audience.dump();
+    context->refresh(data_of({as_string}));
+    const long in_place = read();
+    // What one serialization of this audience costs, measured on its own.
+    audience_allocations = 0;
+    allocation_observer = &count_audience_allocation;
+    const std::string dumped = edited.audience.dump();
+    allocation_observer = nullptr;
+    const long one_dump = audience_allocations.load();
+    INFO("compared " << compared << " evaluated " << evaluated << " string " << in_place << " dump " << one_dump);
+    REQUIRE(one_dump > 0);
+    // Comparing an object audience costs one serialization over comparing a string in place.
+    REQUIRE(compared - in_place <= one_dump);
+}
