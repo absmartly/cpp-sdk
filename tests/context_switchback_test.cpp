@@ -1942,4 +1942,23 @@ TEST_CASE("Switchback: a refresh that changes an object audience serializes it o
     REQUIRE(one_dump > 0);
     // Comparing an object audience costs one serialization over comparing a string in place.
     REQUIRE(compared - in_place <= one_dump);
+    // In place means no copy: the string comparison costs what a read without a refresh does.
+    const long cached = read();
+    INFO("cached " << cached);
+    REQUIRE(in_place <= cached);
+}
+
+TEST_CASE("Switchback: a unit experiment's object audience is evaluated", "[switchback][context][audience][compat]") {
+    // The released unit path through the shared evaluator: an object (not string) audience.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto unit = as_unit(switchback(2, HOUR));
+    unit.fullOnVariant = 1;
+    unit.audience = json::parse(STRICT_GOLD_AUDIENCE);
+    unit.audienceStrict = true;
+    auto context = create(data_of({unit}));
+    context->set_attribute("tier", "silver");
+    REQUIRE(context->treatment("exp_sb") == 0);
+    auto gold = create(data_of({unit}));
+    gold->set_attribute("tier", "gold");
+    REQUIRE(gold->treatment("exp_sb") == 1);
 }
