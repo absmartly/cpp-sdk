@@ -1980,3 +1980,18 @@ TEST_CASE("Switchback: a unit experiment's object audience is evaluated", "[swit
     gold->set_attribute("tier", "gold");
     REQUIRE(gold->treatment("exp_sb") == 1);
 }
+
+TEST_CASE("Switchback: a kept slot adopts an edited object audience", "[switchback][context][audience][refresh]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto experiment = switchback(2, HOUR);
+    experiment.audience = json::parse(R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]}]})");
+    auto context = create(data_of({experiment}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    // A matching edit keeps the slot and stores the edited text, so the next load compares to it.
+    auto edited = experiment;
+    edited.audience = json::parse(R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]},{"value":true}]})");
+    context->refresh(data_of({edited}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience.dump());
+    REQUIRE(context->pending() == 1);
+}
