@@ -257,7 +257,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // resolved against (a rule winner never evaluates it), so a strictness edit keeps
             // every other slot and its exposure.
             const bool strictness_current =
-                data.audienceStrict == slot.audience_strict || !existing.audience_mismatch;
+                data.audienceStrict == slot.audience_strict || !existing.audience_mismatch || !existing.eligible;
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
                 strictness_current && audience_current && rules_current &&

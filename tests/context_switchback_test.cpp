@@ -602,6 +602,34 @@ TEST_CASE("Switchback: a refresh that only flips audienceStrict re-resolves the 
     }
 }
 
+TEST_CASE("Switchback: an audienceStrict-only refresh keeps an ineligible arm-0 slot",
+          "[switchback][context][audience][refresh]") {
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = STRICT_GOLD_AUDIENCE;
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    SECTION("traffic miss") {
+        ClockScope clock(ANCHOR + HOUR + 5);
+        lenient.trafficSplit = strict.trafficSplit = {1.0, 0.0};
+        auto context = create(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({strict}));
+        TestClock::now = ANCHOR + HOUR + 7;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 5,
+                                                                   {true, false, false, false, false, true})}));
+    }
+    SECTION("before the anchor") {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({strict}));
+        TestClock::now = ANCHOR - 5;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 0);
+    }
+}
+
 TEST_CASE("Switchback: a refresh that changes or removes a strict audience re-resolves the cached slot",
           "[switchback][context][audience][refresh]") {
     ClockScope clock(ANCHOR + HOUR + 5);

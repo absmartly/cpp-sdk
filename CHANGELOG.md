@@ -34,6 +34,10 @@
 
 ### Notes
 
+- Custom `ContextDataProvider` implementations and direct `ContextData`
+  construction should decode payloads that may contain switchbacks with
+  `nlohmann::ordered_json`. `nlohmann::json` sorts object keys, which changes a
+  multi-source `switchbackClusters` order and therefore its serving unit.
 - A JSON integer attribute value keys a switchback cluster by its decimal text,
   and every floating-point value (`3.0` included) gives no cluster, as in
   java-sdk and the Collector. Since `nlohmann::json` keeps `3` and `3.0` apart,
@@ -47,8 +51,8 @@
   for that period, before the exposure or a re-queued one, and the new value
   applies from the next period. Set cluster attributes before the first read.
 - A refresh that changes or removes the audience so that the unit's audience
-  result flips, or changes `audienceStrict` for a unit that mismatches the
-  audience, re-resolves a cached switchback for the current period (java-sdk
+  result flips, or changes `audienceStrict` for an eligible unit that mismatches
+  the audience, re-resolves a cached switchback for the current period (java-sdk
   keeps it until the period ends). This applies only where the audience
   decided the arm: an unchanged override, a period won by a matching rule and
   a unit that matches the audience keep their cached arm, and such an edit
