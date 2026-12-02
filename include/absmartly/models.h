@@ -371,7 +371,7 @@ inline void decode_switchback(const nlohmann::json& j, ExperimentData& e) {
     }
 }
 
-} // namespace detail
+}
 
 inline void from_json(const nlohmann::json& j, ExperimentData& e) {
     j.at("id").get_to(e.id);

@@ -30,14 +30,10 @@ std::optional<std::string> normalize_cluster_key(const nlohmann::json& value);
 
 struct SwitchbackIndex {
     uint64_t generation = 0;
-    int id = 0;
-    int iteration = 0;
     std::string unit_type;
-    nlohmann::ordered_json clusters;
     std::optional<std::vector<std::string>> cluster_values;
     std::optional<int64_t> start_at;
     std::optional<int64_t> period_ms;
-    std::string design_type;
     // A linked unit type and the attribute path it reads, in served order.
     struct Source {
         std::string type;
@@ -48,7 +44,10 @@ struct SwitchbackIndex {
     bool servable = false;
     int64_t seed = 0;
     int arm_count = 0;
-    bool same_identity(const SwitchbackIndex& previous) const;
+    // Whether a new definition keeps the previous one's slots. The definitions are compared
+    // directly, so the ordered cluster map and design type need no copy here.
+    bool same_identity(const ExperimentData& current, const SwitchbackIndex& previous_index,
+                       const ExperimentData& previous) const;
     int64_t period(int64_t now) const;
     bool allowed(const std::string& key) const;
 };

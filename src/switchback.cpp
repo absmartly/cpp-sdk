@@ -190,11 +190,13 @@ std::string_view java_trim(std::string_view s) {
     return s.substr(begin, end - begin);
 }
 
-bool SwitchbackIndex::same_identity(const SwitchbackIndex& previous) const {
-    return id == previous.id && iteration == previous.iteration && clusters == previous.clusters &&
-           cluster_values == previous.cluster_values && start_at == previous.start_at &&
-           period_ms == previous.period_ms && design_type == previous.design_type &&
-           ((!sources.empty() && !previous.sources.empty()) || unit_type == previous.unit_type);
+bool SwitchbackIndex::same_identity(const ExperimentData& current, const SwitchbackIndex& previous_index,
+                                    const ExperimentData& previous) const {
+    return current.id == previous.id && current.iteration == previous.iteration &&
+           current.switchbackClusters == previous.switchbackClusters && cluster_values == previous_index.cluster_values &&
+           start_at == previous_index.start_at && period_ms == previous_index.period_ms &&
+           current.switchbackDesignType == previous.switchbackDesignType &&
+           ((!sources.empty() && !previous_index.sources.empty()) || unit_type == previous_index.unit_type);
 }
 
 int64_t SwitchbackIndex::period(int64_t now) const {
@@ -211,14 +213,10 @@ bool SwitchbackIndex::allowed(const std::string& key) const {
 
 SwitchbackIndex make_switchback_index(const ExperimentData& experiment) {
     SwitchbackIndex index;
-    index.id = experiment.id;
-    index.iteration = experiment.iteration;
     index.unit_type = experiment.unitType;
-    index.clusters = experiment.switchbackClusters;
     index.cluster_values = experiment.switchbackClusterValues;
     index.start_at = experiment.switchbackStartAt;
     index.period_ms = experiment.switchbackPeriodMs;
-    index.design_type = experiment.switchbackDesignType;
 
     const auto& clusters = experiment.switchbackClusters;
     if (clusters.is_object()) {

@@ -138,47 +138,33 @@ struct ContextTestAccess {
         return n;
     }
     static bool has_switchback_state(Context& context) { return context.switchbacks_ != nullptr; }
-    // Whether the current slot's rules string was last compared against the current data load.
-    // A missing slot fails the test: it must not read as a retained slot with a stale memo.
+    // The current period's slot. A missing slot fails the test: it must not read as a retained
+    // slot with a stale memo.
+    static const internal::SwitchbackSlot& current_slot(Context& context, const std::string& name) {
+        REQUIRE(context.switchbacks_);
+        const auto index = context.index_.find(name);
+        REQUIRE(index != context.index_.end());
+        REQUIRE(index->second.switchback);
+        const auto epoch = context.switchbacks_->epochs.find(name);
+        REQUIRE(epoch != context.switchbacks_->epochs.end());
+        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
+        REQUIRE(slot != epoch->second.slots.end());
+        return slot->second;
+    }
     static bool rules_checked_this_load(Context& context, const std::string& name) {
-        REQUIRE(context.switchbacks_);
-        const auto index = context.index_.find(name);
-        REQUIRE(index != context.index_.end());
-        REQUIRE(index->second.switchback);
-        const auto epoch = context.switchbacks_->epochs.find(name);
-        REQUIRE(epoch != context.switchbacks_->epochs.end());
-        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
-        REQUIRE(slot != epoch->second.slots.end());
-        return slot->second.assignment.rule_data_seq == context.data_seq_;
+        return current_slot(context, name).assignment.rule_data_seq == context.data_seq_;
     }
-    // Whether the current slot's audience was last compared against the current data load.
     static bool audience_checked_this_load(Context& context, const std::string& name) {
-        REQUIRE(context.switchbacks_);
-        const auto index = context.index_.find(name);
-        REQUIRE(index != context.index_.end());
-        REQUIRE(index->second.switchback);
-        const auto epoch = context.switchbacks_->epochs.find(name);
-        REQUIRE(epoch != context.switchbacks_->epochs.end());
-        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
-        REQUIRE(slot != epoch->second.slots.end());
-        return slot->second.audience_data_seq == context.data_seq_;
+        return current_slot(context, name).audience_data_seq == context.data_seq_;
     }
-    // The audience the current slot was last checked against.
     static std::string slot_audience(Context& context, const std::string& name) {
-        const auto index = context.index_.find(name);
-        REQUIRE(index != context.index_.end());
-        const auto epoch = context.switchbacks_->epochs.find(name);
-        REQUIRE(epoch != context.switchbacks_->epochs.end());
-        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
-        REQUIRE(slot != epoch->second.slots.end());
-        return slot->second.audience;
+        return current_slot(context, name).audience;
     }
     // Slots dropped while a call was in progress, parked until the outermost call returns.
     static size_t retired_slots(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired.size() : 0;
     }
     static int call_depth(const Context& context) { return context.call_depth_; }
-    // Unit assignments dropped while a call was in progress.
     static size_t retired_assignments(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired_assignments.size() : 0;
     }

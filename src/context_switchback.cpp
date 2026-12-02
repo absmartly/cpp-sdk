@@ -53,7 +53,7 @@ void Context::index_switchbacks(std::map<std::string, ExperimentIndex>& index) {
         // index_ is still the one being replaced.
         const auto previous = index_.find(name);
         const bool kept = previous != index_.end() && previous->second.switchback &&
-                          switchback->same_identity(*previous->second.switchback);
+                          switchback->same_identity(*entry.data, *previous->second.switchback, *previous->second.data);
         switchback->generation = kept ? previous->second.switchback->generation : ++switchbacks_->generation_counter;
         entry.switchback = std::move(switchback);
     }
@@ -92,10 +92,7 @@ int Context::switchback_treatment(const std::string& experiment_name) {
     // Read before the exposure logger runs: it may refresh or override, replacing this entry.
     const int variant = assignment.variant;
     if (!assignment.exposed) {
-        // Only an exposure runs the event logger, which may call back in and drop state.
-        const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
-        assignment.exposed = true;
-        trigger_exposures(experiment_name, assignment, now);
+        expose(experiment_name, assignment, now);
     }
     return variant;
 }
@@ -188,19 +185,11 @@ static SwitchbackServing read_serving(const SwitchbackIndex& switchback, const s
     return serving;
 }
 
-// The audience result a resolution would record now: no audience, or one that cannot be
-// evaluated, is no mismatch.
-bool Context::audience_mismatch_for(const ExperimentData& data) {
-    const std::string audience = audience_string(data.audience);
-    if (audience.empty()) return false;
-    const auto result = audience_matcher_.evaluate(audience, get_attributes_map());
-    return result.has_value() && !*result;
-}
-
 // Whether resolving the slot evaluated the audience: only an eligible cluster's resolution gets
 // that far, and a matching rule wins before it.
 bool Context::audience_consulted(const internal::SwitchbackSlot& slot) {
-    return slot.serving.status == SwitchbackServing::Status::Eligible && !slot.assignment.rule_override;
+    return slot.serving.status == SwitchbackServing::Status::Eligible && !slot.assignment.rule_override &&
+           !slot.assignment.overridden;
 }
 
 Assignment& Context::switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
@@ -236,13 +225,14 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // A refresh that changes or removes the audience re-resolves the slot only when the
             // unit's audience result flips, so a cached mismatch never outlives the audience that
             // produced it and an edit that changes nothing exposes nothing again.
+            // Only a slot whose resolution consulted the audience keeps (and compares) its text.
             bool audience_current = true;
-            if (slot.audience_data_seq != data_seq_) {
+            if (slot.audience_data_seq != data_seq_ && audience_consulted(slot)) {
                 // A decoded audience is a string: compare it in place, without a copy.
                 const bool changed = data.audience.is_string()
                                          ? data.audience.get_ref<const std::string&>() != slot.audience
                                          : audience_string(data.audience) != slot.audience;
-                if (changed && audience_consulted(slot)) {
+                if (changed) {
                     audience_current = audience_mismatch_for(data) == existing.audience_mismatch;
                     // That evaluation used the current attributes: audience_matches need not repeat it.
                     if (audience_current) existing.attrs_seq = attrs_seq_;
@@ -269,8 +259,6 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
     SwitchbackSlot slot;
     slot.custom = custom;
     slot.audience_strict = data.audienceStrict;
-    slot.audience = audience_string(data.audience);
-    slot.audience_data_seq = data_seq_;
     // Within a slot the serving unit and cluster key are read once: a slot rebuilt in the same
     // epoch keeps them, unless no linked unit was set then.
     if (cached != slots.end() && cached->second.serving.status != SwitchbackServing::Status::Absent) {
@@ -302,6 +290,10 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.has_variables = true;
     }
     assignment.exposed = slot.silent;
+    if (audience_consulted(slot)) {
+        slot.audience = audience_string(data.audience);
+        slot.audience_data_seq = data_seq_;
+    }
 
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);

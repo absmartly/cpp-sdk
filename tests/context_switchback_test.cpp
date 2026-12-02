@@ -672,7 +672,9 @@ TEST_CASE("Switchback: an audience edit that leaves the unit's result unchanged 
         context->refresh(data_of({edited}));
         TestClock::now += 1;
         REQUIRE(context->treatment("exp_sb") == expected);
-        REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience.get<std::string>());
+        // A slot that consulted the audience adopts the edit; a rule winner keeps no audience text.
+        REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") ==
+                (flags.rule_override ? std::string() : edited.audience.get<std::string>()));
     }
     REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", expected, ANCHOR + HOUR + 5, flags)}));
 }
@@ -1807,4 +1809,35 @@ TEST_CASE("Switchback: a unit experiment's split rule keeps the released scale a
     experiment.assignmentRules = R"({"rules":[{"type":"split","environments":[],"percentages":"80/20"}]})";
     auto context = create(data_of({experiment}));
     REQUIRE(context->treatment("exp_sb") == 0);
+}
+
+TEST_CASE("Switchback: a rule or override winner never serializes the audience", "[switchback][context][audience]") {
+    // A directly built model can carry an object audience nlohmann cannot dump (byte 0xff); a
+    // winner that never consults the audience must not touch it.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    const json unserializable = {{"filter", json::array({{{"eq", json::array({{{"var", "tier"}}, {{"value", std::string("\xff")}}})}}})}};
+    auto valid = switchback(2, HOUR);
+    valid.audience = STRICT_GOLD_AUDIENCE;
+    auto broken = valid;
+    broken.audience = unserializable;
+    REQUIRE_THROWS(unserializable.dump());
+    SECTION("rule winner, first read and after a refresh") {
+        valid.assignmentRules = ASSIGN_VARIANT_1;
+        broken.assignmentRules = ASSIGN_VARIANT_1;
+        auto context = create(data_of({broken}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        auto refreshed = create(data_of({valid}));
+        REQUIRE(refreshed->treatment("exp_sb") == 1);
+        refreshed->refresh(data_of({broken}));
+        REQUIRE(refreshed->treatment("exp_sb") == 1);
+        REQUIRE(refreshed->pending() == 1);
+    }
+    SECTION("override") {
+        auto context = create(data_of({broken}));
+        context->set_override("exp_sb", 1);
+        REQUIRE(context->treatment("exp_sb") == 1);
+        context->refresh(data_of({broken}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(context->pending() == 1);
+    }
 }

@@ -301,7 +301,7 @@ int Context::treatment(const std::string& experiment_name) {
     const int variant = assignment.variant;
 
     if (!assignment.exposed) {
-        expose_unit(experiment_name, assignment);
+        expose(experiment_name, assignment, std::nullopt);
     }
 
     return variant;
@@ -803,21 +803,7 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
                 // assignment are not consulted, so a holdout beats all of them.
                 assignment.variant = 0;
             } else {
-                if (!exp_data.audience.is_null()) {
-                    std::string audience_str;
-                    if (exp_data.audience.is_string()) {
-                        audience_str = exp_data.audience.get<std::string>();
-                    } else {
-                        audience_str = exp_data.audience.dump();
-                    }
-
-                    if (!audience_str.empty()) {
-                        auto result = audience_matcher_.evaluate(audience_str, get_attributes_map());
-                        if (result.has_value()) {
-                            assignment.audience_mismatch = !result.value();
-                        }
-                    }
-                }
+                assignment.audience_mismatch = audience_mismatch_for(exp_data);
 
                 if (exp_data.audienceStrict && assignment.audience_mismatch) {
                     assignment.variant = 0;
@@ -883,17 +869,19 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
     return assignments_[experiment_name];
 }
 
-// Never inlined, so treatment()'s cached path keeps no address-taken local (and no stack canary).
+// treatment()'s exposure tail, shared by unit experiments and switchbacks. Never inlined, and
+// `now` is taken by value, so treatment()'s cached path keeps no address-taken local (and no
+// stack canary).
 #if defined(__GNUC__)
 __attribute__((noinline))
 #elif defined(_MSC_VER)
 __declspec(noinline)
 #endif
-void Context::expose_unit(const std::string& experiment_name, Assignment& assignment) {
-    // Only an exposure runs the event logger, which may call back in and load a switchback.
+void Context::expose(const std::string& experiment_name, Assignment& assignment, std::optional<int64_t> now) {
+    // Only an exposure runs the event logger, which may call back in and drop or load state.
     const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
     assignment.exposed = true;
-    trigger_exposures(experiment_name, assignment, std::nullopt);
+    trigger_exposures(experiment_name, assignment, now);
 }
 
 void Context::trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
@@ -1237,6 +1225,16 @@ bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assign
         assignment.rule_missing_unit = rule->missing_unit;
     }
     return true;
+}
+
+// The audience result a resolution records now: no audience, or one that cannot be evaluated,
+// is no mismatch.
+bool Context::audience_mismatch_for(const ExperimentData& data) {
+    if (data.audience.is_null()) return false;
+    const auto result = data.audience.is_string()
+                            ? audience_matcher_.evaluate(data.audience.get_ref<const std::string&>(), get_attributes_map())
+                            : audience_matcher_.evaluate(data.audience.dump(), get_attributes_map());
+    return result.has_value() && !*result;
 }
 
 bool Context::audience_matches(const ExperimentData& experiment, Assignment& assignment) {

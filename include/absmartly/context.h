@@ -267,7 +267,7 @@ private:
                                                                    std::optional<int64_t>& now);
     void queue_exposure(const std::string& experiment_name, const Assignment& assignment,
                         const std::optional<int64_t>& now);
-    void expose_unit(const std::string& experiment_name, Assignment& assignment);
+    void expose(const std::string& experiment_name, Assignment& assignment, std::optional<int64_t> now);
     void trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
                            const std::optional<int64_t>& now);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment);

@@ -28,7 +28,7 @@ struct SwitchbackSlot {
     Assignment assignment;
     // Read once per slot: a slot rebuilt in the same epoch keeps it, unless no linked unit was set.
     SwitchbackServing serving;
-    // The custom assignment read when the slot was resolved, consulted or not.
+    // Read whether or not the resolution consulted it.
     std::optional<int> custom;
     // audienceStrict and the audience the slot was resolved against. The identity and the
     // attribute sequence miss a refresh that changes only these, so the cache compares them
