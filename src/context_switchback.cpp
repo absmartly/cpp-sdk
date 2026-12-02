@@ -245,7 +245,12 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                     if (audience_current) existing.attrs_seq = attrs_seq_;
                 }
                 if (audience_current) {
-                    if (changed) slot.audience = text == &object_text ? std::move(object_text) : *text;
+                    // Not a conditional expression: its const prvalue would copy instead of move.
+                    if (changed && text == &object_text) {
+                        slot.audience = std::move(object_text);
+                    } else if (changed) {
+                        slot.audience = *text;
+                    }
                     slot.audience_data_seq = data_seq_;
                 }
             }

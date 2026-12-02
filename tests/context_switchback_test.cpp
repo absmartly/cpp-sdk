@@ -1926,7 +1926,8 @@ TEST_CASE("Switchback: a refresh that changes an object audience serializes it o
         REQUIRE(variant == EXPECTED_2_ARMS[1]);
         return audience_allocations.load();
     };
-    const json edited = audience_object("silver");
+    // Longer than the stored text, so copying it into the slot (instead of moving) must allocate.
+    const json edited = audience_object("silver-and-a-much-longer-tier-name");
     const long as_object = read_after_refresh(edited);
     const long as_string = read_after_refresh(edited.dump());
     const long unchanged_object = read_after_refresh(audience_object("gold"));
@@ -1936,10 +1937,32 @@ TEST_CASE("Switchback: a refresh that changes an object audience serializes it o
     const std::string dumped = edited.dump();
     allocation_observer = nullptr;
     const long one_dump = audience_allocations.load();
+    // A string audience's text is copied into a slot holding the shorter old text; an object's
+    // serialized text is moved in instead.
+    std::string slot_text = audience_object("gold").dump();
+    audience_allocations = 0;
+    allocation_observer = &count_audience_allocation;
+    slot_text = dumped;
+    allocation_observer = nullptr;
+    const long one_copy = audience_allocations.load();
     INFO("edited: object " << as_object << " string " << as_string << "; unchanged: object " << unchanged_object
-                           << " string " << unchanged_string << "; dump " << one_dump);
+                           << " string " << unchanged_string << "; dump " << one_dump << " copy " << one_copy);
     REQUIRE(one_dump > 0);
-    REQUIRE(as_object - as_string <= one_dump);
+    REQUIRE(one_copy > 0);
+    // The object's text is serialized once and moved into the slot; the string's is copied.
+    REQUIRE(as_object - as_string == one_dump - one_copy);
+    // The string edit's read is the evaluation of the edited filter plus one copy into the slot.
+    const auto attributes = json{{CLUSTER_PATH, CLUSTER_KEY}};
+    AudienceMatcher matcher;
+    const std::string edited_text = edited.dump();
+    audience_allocations = 0;
+    allocation_observer = &count_audience_allocation;
+    const auto matched = matcher.evaluate(edited_text, attributes);
+    allocation_observer = nullptr;
+    const long one_evaluation = audience_allocations.load();
+    INFO("evaluation " << one_evaluation);
+    REQUIRE(matched.has_value());
+    REQUIRE(as_string <= one_evaluation + one_copy);
     REQUIRE(unchanged_object - unchanged_string <= one_dump);
     REQUIRE(unchanged_string == 0);
 }
