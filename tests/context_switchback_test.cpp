@@ -1896,60 +1896,55 @@ TEST_CASE("Switchback: a cached read after an attribute write evaluates only a c
     // The consulted slot's evaluation is stamped, so a second read without a write skips it.
     audience_allocations = 0;
     allocation_observer = &count_audience_allocation;
-    REQUIRE(a->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    const int again = a->treatment("exp_sb");
     allocation_observer = nullptr;
+    REQUIRE(again == EXPECTED_2_ARMS[1]);
     REQUIRE(audience_allocations.load() * 4 < evaluated);
 }
 
 TEST_CASE("Switchback: a refresh that changes an object audience serializes it once", "[switchback][context][audience][cost]") {
     ClockScope clock(ANCHOR + HOUR + 5);
-    // An object audience large enough that one serialization dominates the read's allocations.
     const auto audience_object = [](const std::string& tier) {
         json filters = json::array();
         for (int i = 0; i < 64; ++i) filters.push_back({{"eq", json::array({{{"var", "tier"}}, {{"value", tier}}})}});
         return json{{"filter", filters}};
     };
-    auto experiment = switchback(2, HOUR);
-    experiment.audience = audience_object("gold");
-    auto context = create(data_of({experiment}));
-    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
-    const auto read = [&] {
+    // Each read follows a refresh to a different audience given as an object or as its text, so
+    // the two reads evaluate the same filter and differ only by the object's serialization.
+    const auto read_after_refresh = [&](const json& audience) {
+        auto experiment = switchback(2, HOUR);
+        experiment.audience = audience_object("gold");
+        auto context = create(data_of({experiment}));
+        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+        experiment.audience = audience;
+        context->refresh(data_of({experiment}));
         audience_allocations = 0;
         allocation_observer = &count_audience_allocation;
-        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+        const int variant = context->treatment("exp_sb");
         allocation_observer = nullptr;
+        // Checked outside the counted window: the reporter allocates for an assertion.
+        REQUIRE(variant == EXPECTED_2_ARMS[1]);
         return audience_allocations.load();
     };
-    // Same text: one serialization to compare. Edited text: one more evaluation, still one dump.
-    context->refresh(data_of({experiment}));
-    const long compared = read();
-    auto edited = experiment;
-    edited.audience = audience_object("silver");
-    context->refresh(data_of({edited}));
-    const long evaluated = read();
-    // A string audience of the same text is compared in place: the difference is one dump.
-    auto as_string = experiment;
-    as_string.audience = edited.audience.dump();
-    context->refresh(data_of({as_string}));
-    const long in_place = read();
-    // What one serialization of this audience costs, measured on its own.
+    const json edited = audience_object("silver");
+    const long as_object = read_after_refresh(edited);
+    const long as_string = read_after_refresh(edited.dump());
+    const long unchanged_object = read_after_refresh(audience_object("gold"));
+    const long unchanged_string = read_after_refresh(audience_object("gold").dump());
     audience_allocations = 0;
     allocation_observer = &count_audience_allocation;
-    const std::string dumped = edited.audience.dump();
+    const std::string dumped = edited.dump();
     allocation_observer = nullptr;
     const long one_dump = audience_allocations.load();
-    INFO("compared " << compared << " evaluated " << evaluated << " string " << in_place << " dump " << one_dump);
+    INFO("edited: object " << as_object << " string " << as_string << "; unchanged: object " << unchanged_object
+                           << " string " << unchanged_string << "; dump " << one_dump);
     REQUIRE(one_dump > 0);
-    // Comparing an object audience costs one serialization over comparing a string in place.
-    REQUIRE(compared - in_place <= one_dump);
-    // In place means no copy: the string comparison costs what a read without a refresh does.
-    const long cached = read();
-    INFO("cached " << cached);
-    REQUIRE(in_place <= cached);
+    REQUIRE(as_object - as_string <= one_dump);
+    REQUIRE(unchanged_object - unchanged_string <= one_dump);
+    REQUIRE(unchanged_string == 0);
 }
 
 TEST_CASE("Switchback: a unit experiment's object audience is evaluated", "[switchback][context][audience][compat]") {
-    // The released unit path through the shared evaluator: an object (not string) audience.
     ClockScope clock(ANCHOR + HOUR + 5);
     auto unit = as_unit(switchback(2, HOUR));
     unit.fullOnVariant = 1;
