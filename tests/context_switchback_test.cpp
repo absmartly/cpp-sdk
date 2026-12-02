@@ -1995,3 +1995,21 @@ TEST_CASE("Switchback: a kept slot adopts an edited object audience", "[switchba
     REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") == edited.audience.dump());
     REQUIRE(context->pending() == 1);
 }
+
+TEST_CASE("Switchback: an attribute write is checked against the edited object audience", "[switchback][context][audience]") {
+    // The kept slot must evaluate the edited audience, not the one it was resolved against.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    REQUIRE(EXPECTED_2_ARMS[1] == 1);
+    auto experiment = switchback(2, HOUR);
+    experiment.audience = json::parse(R"({"filter":[{"eq":[{"var":"store_key"},{"value":"store-42"}]}]})");
+    experiment.audienceStrict = true;
+    auto context = create(data_of({experiment}));
+    context->set_attribute("tier", "gold");
+    REQUIRE(context->treatment("exp_sb") == 1);
+    auto edited = experiment;
+    edited.audience = json::parse(STRICT_GOLD_AUDIENCE);
+    context->refresh(data_of({edited}));
+    REQUIRE(context->treatment("exp_sb") == 1);
+    context->set_attribute("tier", "silver");
+    REQUIRE(context->treatment("exp_sb") == 0);
+}
