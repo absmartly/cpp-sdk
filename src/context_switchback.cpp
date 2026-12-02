@@ -224,21 +224,28 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                                        rule_matches(experiment, existing);
             // A refresh that changes or removes the audience re-resolves the slot only when the
             // unit's audience result flips, so a cached mismatch never outlives the audience that
-            // produced it and an edit that changes nothing exposes nothing again.
-            // Only a slot whose resolution consulted the audience keeps (and compares) its text.
+            // produced it and an edit that changes nothing exposes nothing again. A slot that
+            // never consulted the audience keeps no text and never reads it, so a malformed one
+            // cannot throw here.
             bool audience_current = true;
             if (slot.audience_data_seq != data_seq_ && audience_consulted(slot)) {
-                // A decoded audience is a string: compare it in place, without a copy.
-                const bool changed = data.audience.is_string()
-                                         ? data.audience.get_ref<const std::string&>() != slot.audience
-                                         : audience_string(data.audience) != slot.audience;
+                // A decoded audience is a string, compared in place; an object is serialized once
+                // and that text is evaluated and kept.
+                std::string object_text;
+                const std::string* text = &object_text;
+                if (data.audience.is_string()) {
+                    text = &data.audience.get_ref<const std::string&>();
+                } else {
+                    object_text = audience_string(data.audience);
+                }
+                const bool changed = *text != slot.audience;
                 if (changed) {
-                    audience_current = audience_mismatch_for(data) == existing.audience_mismatch;
-                    // That evaluation used the current attributes: audience_matches need not repeat it.
+                    audience_current = audience_mismatch_for(*text) == existing.audience_mismatch;
+                    // That evaluation used the current attributes: the check below need not repeat it.
                     if (audience_current) existing.attrs_seq = attrs_seq_;
                 }
                 if (audience_current) {
-                    if (changed) slot.audience = audience_string(data.audience);
+                    if (changed) slot.audience = *text;
                     slot.audience_data_seq = data_seq_;
                 }
             }
@@ -249,7 +256,8 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                 data.audienceStrict == slot.audience_strict || !existing.audience_mismatch;
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
-                strictness_current && audience_current && rules_current && audience_matches(data, existing)) {
+                strictness_current && audience_current && rules_current &&
+                audience_still_matches(slot.audience, existing)) {
                 existing.attrs_seq = attrs_seq_;
                 return existing;
             }
@@ -290,10 +298,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.has_variables = true;
     }
     assignment.exposed = slot.silent;
-    if (audience_consulted(slot)) {
-        slot.audience = audience_string(data.audience);
-        slot.audience_data_seq = data_seq_;
-    }
+    if (audience_consulted(slot)) slot.audience_data_seq = data_seq_;
 
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);
@@ -350,7 +355,9 @@ void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& ex
         return;
     }
 
-    assignment.audience_mismatch = audience_mismatch_for(data);
+    // Serialized once: evaluated now and kept for the cache's refresh and attribute checks.
+    slot.audience = audience_string(data.audience);
+    assignment.audience_mismatch = audience_mismatch_for(slot.audience);
     if (data.audienceStrict && assignment.audience_mismatch) {
         // Recorded like a unit experiment's strict mismatch: control, not assigned.
         assignment.assigned = false;

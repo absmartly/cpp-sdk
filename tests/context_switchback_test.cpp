@@ -672,7 +672,6 @@ TEST_CASE("Switchback: an audience edit that leaves the unit's result unchanged 
         context->refresh(data_of({edited}));
         TestClock::now += 1;
         REQUIRE(context->treatment("exp_sb") == expected);
-        // A slot that consulted the audience adopts the edit; a rule winner keeps no audience text.
         REQUIRE(ContextTestAccess::slot_audience(*context, "exp_sb") ==
                 (flags.rule_override ? std::string() : edited.audience.get<std::string>()));
     }
@@ -1856,4 +1855,48 @@ TEST_CASE("Switchback: a rule or override winner never serializes the audience",
         REQUIRE(context->treatment("exp_sb") == 1);
         REQUIRE(context->pending() == 1);
     }
+    SECTION("ineligible cluster, repeated reads and an attribute write") {
+        // A linked unit without a cluster value: silent control, audience never consulted.
+        auto context = std::make_unique<Context>(units({{UNIT_TYPE, UID}}), data_of({broken}));
+        for (int i = 0; i < 3; ++i) REQUIRE(context->treatment("exp_sb") == 0);
+        context->set_attribute("tier", "gold");
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->peek("exp_sb") == 0);
+        REQUIRE(context->pending() == 0);
+    }
+}
+
+TEST_CASE("Switchback: a cached read after an attribute write evaluates only a consulted audience",
+          "[switchback][context][audience][cost]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    std::string filter = R"({"filter":[)";
+    for (int i = 0; i < 32; ++i) filter += std::string(i ? "," : "") + R"({"eq":[{"var":"tier"},{"value":"gold"}]})";
+    filter += "]}";
+    const auto read_after_write = [&](Context& context, int expected) {
+        context.set_attribute("other", 1);
+        audience_allocations = 0;
+        allocation_observer = &count_audience_allocation;
+        const int variant = context.treatment("exp_sb");
+        allocation_observer = nullptr;
+        REQUIRE(variant == expected);
+        return audience_allocations.load();
+    };
+    auto consulted = switchback(2, HOUR);
+    consulted.audience = filter;
+    auto rule_won = consulted;
+    rule_won.assignmentRules = ASSIGN_VARIANT_1;
+    auto a = create(data_of({consulted}));
+    REQUIRE(a->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    auto b = create(data_of({rule_won}));
+    REQUIRE(b->treatment("exp_sb") == 1);
+    const long evaluated = read_after_write(*a, EXPECTED_2_ARMS[1]);
+    const long skipped = read_after_write(*b, 1);
+    INFO("consulted " << evaluated << " rule-won " << skipped);
+    REQUIRE(skipped * 4 < evaluated);
+    // The consulted slot's evaluation is stamped, so a second read without a write skips it.
+    audience_allocations = 0;
+    allocation_observer = &count_audience_allocation;
+    REQUIRE(a->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    allocation_observer = nullptr;
+    REQUIRE(audience_allocations.load() * 4 < evaluated);
 }

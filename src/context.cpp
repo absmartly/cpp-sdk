@@ -1231,10 +1231,22 @@ bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assign
 // is no mismatch.
 bool Context::audience_mismatch_for(const ExperimentData& data) {
     if (data.audience.is_null()) return false;
-    const auto result = data.audience.is_string()
-                            ? audience_matcher_.evaluate(data.audience.get_ref<const std::string&>(), get_attributes_map())
-                            : audience_matcher_.evaluate(data.audience.dump(), get_attributes_map());
+    return data.audience.is_string() ? audience_mismatch_for(data.audience.get_ref<const std::string&>())
+                                     : audience_mismatch_for(data.audience.dump());
+}
+
+bool Context::audience_mismatch_for(const std::string& audience) const {
+    if (audience.empty()) return false;
+    const auto result = audience_matcher_.evaluate(audience, get_attributes_map());
     return result.has_value() && !*result;
+}
+
+// After an attribute write, a cached switchback whose resolution consulted `audience` is stale
+// only if its audience result flips. Whether an audience evaluates depends only on its text, so
+// an unevaluable one stays no mismatch, as at resolution. The caller advances attrs_seq.
+bool Context::audience_still_matches(const std::string& audience, const Assignment& assignment) const {
+    if (attrs_seq_ <= assignment.attrs_seq) return true;
+    return audience_mismatch_for(audience) == assignment.audience_mismatch;
 }
 
 bool Context::audience_matches(const ExperimentData& experiment, Assignment& assignment) {
