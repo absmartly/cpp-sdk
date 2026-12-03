@@ -37,7 +37,6 @@ std::string audience_string(const nlohmann::json& audience) {
 }
 
 void SwitchbackState::release_retired() {
-    for (const auto& [period, slot] : retired) assignments.erase(&slot.assignment);
     retired.clear();
     retired_assignments.clear();
 }
@@ -72,7 +71,6 @@ bool Context::is_switchback_experiment(const ExperimentIndex& experiment) const 
 }
 
 const SwitchbackIndex* Context::switchback_index(const ExperimentIndex& experiment) const {
-    // A unit experiment answers from its own data without a name lookup.
     if (switchback_index_.empty() || !is_switchback(*experiment.data)) return nullptr;
     ++switchback_lookups_;
     const auto it = switchback_by_entry_.find(&experiment);
@@ -238,6 +236,9 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         custom_it != cassignments_.end() ? std::optional<int>(custom_it->second) : std::nullopt;
     const auto override_it = overrides_.find(experiment_name);
 
+    // An arm already recorded for this slot, kept when only audienceStrict changed: the slot is
+    // re-resolved so its decision follows the new definition, but the same arm is not exposed again.
+    std::optional<int> recorded_variant;
     auto cached = slots.find(period);
     if (cached != slots.end()) {
         auto& slot = cached->second;
@@ -283,21 +284,17 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                     slot.audience_data_seq = data_seq_;
                 }
             }
-            // audienceStrict decides the arm only where the unit mismatched the audience it was
-            // resolved against (a rule winner never evaluates it), so a strictness edit keeps
-            // every other slot and its exposure. A strict mismatch serves control, so the edit
-            // keeps the slot when the other definition serves control too: a lenient mismatch
-            // already on 0 made strict (an ineligible one included), or a strict mismatch whose
-            // recorded lenient arm is 0.
-            const bool strictness_current =
-                data.audienceStrict == slot.audience_strict || !existing.audience_mismatch ||
-                (slot.audience_strict ? slot.lenient_variant == existing.variant : existing.variant == 0);
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
-                strictness_current && audience_current && rules_current &&
-                audience_still_matches(slot.audience, existing)) {
-                existing.attrs_seq = attrs_seq_;
-                return existing;
+                audience_current && rules_current && audience_still_matches(slot.audience, existing)) {
+                // audienceStrict decides only where the unit mismatched the audience it was resolved
+                // against (a rule winner never evaluates it), so every other slot is kept as is.
+                if (data.audienceStrict == slot.audience_strict || !existing.audience_mismatch) {
+                    existing.attrs_seq = attrs_seq_;
+                    return existing;
+                }
+                // A silent slot recorded nothing, so the new decision may record its first exposure.
+                if (existing.exposed && !slot.silent) recorded_variant = existing.variant;
             }
         }
     }
@@ -334,13 +331,12 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.variables = experiment.variables[static_cast<size_t>(assignment.variant)];
         assignment.has_variables = true;
     }
-    assignment.exposed = slot.silent;
+    assignment.exposed = slot.silent || recorded_variant == assignment.variant;
 
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);
     }
     auto& installed = slots.emplace(period, std::move(slot)).first->second;
-    switchbacks_->assignments.insert(&installed.assignment);
 
     if (period != NO_SWITCHBACK_PERIOD) {
         // At most RETAINED_PERIODS periods are kept; the lowest index other than this one goes, so
@@ -361,20 +357,6 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
 // randomises over the serving unit), the audience, full-on, traffic (sticky on the serving unit's
 // hash), then the custom assignment and the draw over the raw cluster key. Only the draw needs a
 // period: before the anchor or with an unservable schedule the result is a silent control.
-// The variant the same eligible slot serves when its audience is not strict: full-on, nothing
-// before the anchor, the traffic miss's control, a custom assignment, then the draw.
-int Context::lenient_switchback_variant(const SwitchbackSlot& slot, const ExperimentIndex& experiment,
-                                        const SwitchbackIndex& switchback, int64_t period) {
-    const auto& data = *experiment.data;
-    if (data.fullOnVariant != 0) return data.fullOnVariant;
-    if (period == NO_SWITCHBACK_PERIOD) return 0;
-    const std::string& unit_type = slot.assignment.unit_type;
-    const auto assigner_it = assigners_.try_emplace(unit_type, unit_hash(unit_type)).first;
-    if (assigner_it->second.assign_holdout(data.trafficSplit, data.trafficSeedHi, data.trafficSeedLo) != 1) return 0;
-    if (slot.custom) return *slot.custom;
-    return assign_switchback(slot.serving.cluster_key, period, switchback.seed, switchback.arm_count);
-}
-
 void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& experiment,
                                  const SwitchbackIndex& switchback, int64_t period) {
     const auto& data = *experiment.data;
@@ -411,11 +393,8 @@ void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& ex
     slot.audience_data_seq = data_seq_;
     assignment.audience_mismatch = audience_mismatch_for(slot.audience);
     if (data.audienceStrict && assignment.audience_mismatch) {
-        // Recorded like a unit experiment's strict mismatch: control, not assigned. The arm a
-        // lenient definition would serve is kept, so a later strictness-only refresh that cannot
-        // change the arm exposes nothing again.
+        // Recorded like a unit experiment's strict mismatch: control, not assigned.
         assignment.assigned = false;
-        slot.lenient_variant = lenient_switchback_variant(slot, experiment, switchback, period);
         return;
     }
     if (data.fullOnVariant != 0) {

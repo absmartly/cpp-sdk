@@ -618,7 +618,7 @@ TEST_CASE("Switchback: a refresh that only flips audienceStrict re-resolves the 
     }
 }
 
-TEST_CASE("Switchback: an audienceStrict-only refresh keeps an ineligible arm-0 slot",
+TEST_CASE("Switchback: an audienceStrict-only refresh does not re-expose an ineligible arm-0 slot",
           "[switchback][context][audience][refresh]") {
     auto lenient = switchback(2, HOUR);
     lenient.audience = STRICT_GOLD_AUDIENCE;
@@ -635,18 +635,68 @@ TEST_CASE("Switchback: an audienceStrict-only refresh keeps an ineligible arm-0 
         REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 5,
                                                                    {true, false, false, false, false, true})}));
     }
-    SECTION("before the anchor") {
+    SECTION("before the anchor: the silent control recorded nothing, so the strict mismatch is recorded") {
         ClockScope clock(ANCHOR - 10);
         auto context = create(data_of({lenient}));
         REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 0);
         context->refresh(data_of({strict}));
         TestClock::now = ANCHOR - 5;
         REQUIRE(context->treatment("exp_sb") == 0);
-        REQUIRE(context->pending() == 0);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR - 5, STRICT_MISMATCH)}));
     }
 }
 
-TEST_CASE("Switchback: a lenient-to-strict refresh keeps a mismatch already serving control",
+TEST_CASE("Switchback: a same-arm strictness refresh picks a shared key's winner under the new definition",
+          "[switchback][context][audience][refresh][variables]") {
+    // A mismatched switchback on a traffic miss serves control (sb.arm 0) when lenient and gives
+    // way when strict, to a full-on unit experiment (sb.arm 11). The arm is 0 either way.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = STRICT_GOLD_AUDIENCE;
+    lenient.trafficSplit = {1.0, 0.0};
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    auto unit = as_unit(switchback(2, "exp_unit", 2, HOUR));
+    unit.variants = {{"A", R"({"sb.arm":10})"}, {"B", R"({"sb.arm":11})"}};
+    unit.fullOnVariant = 1;
+    SECTION("lenient to strict") {
+        auto context = create(data_of({lenient, unit}));
+        REQUIRE(context->variable_value("sb.arm", -1) == 0);
+        context->refresh(data_of({strict, unit}));
+        TestClock::now += 1;
+        REQUIRE(context->peek_variable_value("sb.arm", -1) == 11);
+        REQUIRE(context->variable_value("sb.arm", -1) == 11);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        // The switchback's control was recorded already; only the new winner is exposed.
+        REQUIRE(context->pending() == 2);
+        REQUIRE(published(*context)[1]["name"] == "exp_unit");
+    }
+    SECTION("strict to lenient") {
+        auto context = create(data_of({strict, unit}));
+        REQUIRE(context->variable_value("sb.arm", -1) == 11);
+        context->refresh(data_of({lenient, unit}));
+        TestClock::now += 1;
+        REQUIRE(context->peek_variable_value("sb.arm", -1) == 0);
+        REQUIRE(context->variable_value("sb.arm", -1) == 0);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        // The switchback lost the first walk and was never exposed; now it wins and is recorded.
+        REQUIRE(context->pending() == 2);
+        REQUIRE(published(*context)[1]["name"] == "exp_sb");
+    }
+    SECTION("an exposed control is not recorded again in either direction") {
+        auto context = create(data_of({strict, unit}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        for (const auto& edited : {lenient, strict, lenient}) {
+            context->refresh(data_of({edited, unit}));
+            TestClock::now += 1;
+            REQUIRE(context->treatment("exp_sb") == 0);
+        }
+        REQUIRE(context->pending() == 1);
+    }
+}
+
+TEST_CASE("Switchback: a lenient-to-strict refresh does not re-expose a mismatch already serving control",
           "[switchback][context][audience][refresh]") {
     auto lenient = switchback(2, HOUR);
     lenient.audience = STRICT_GOLD_AUDIENCE;
@@ -687,7 +737,7 @@ TEST_CASE("Switchback: a lenient-to-strict refresh keeps a mismatch already serv
     }
 }
 
-TEST_CASE("Switchback: a strict-to-lenient refresh keeps a strict mismatch whose lenient arm is the same",
+TEST_CASE("Switchback: a strict-to-lenient refresh exposes nothing again while the arm stays the same",
           "[switchback][context][audience][refresh]") {
     auto lenient = switchback(2, HOUR);
     lenient.audience = STRICT_GOLD_AUDIENCE;
@@ -726,13 +776,13 @@ TEST_CASE("Switchback: a strict-to-lenient refresh keeps a strict mismatch whose
         context->refresh(data_of({lenient}));
         TestClock::now = ANCHOR - 5;
         REQUIRE(context->treatment("exp_sb") == 0);
-        const auto kept = ContextTestAccess::switchback(*context, "exp_sb");
-        REQUIRE(kept.has_value());
-        REQUIRE_FALSE(kept->silent);
+        // Re-resolved under the lenient definition: a silent control, recorded once already.
+        const auto resolved = ContextTestAccess::switchback(*context, "exp_sb");
+        REQUIRE(resolved.has_value());
+        REQUIRE(resolved->silent);
         REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR - 10, STRICT_MISMATCH)}));
     }
     SECTION("full-on control: lenient is still arm 0 only when full-on is 0") {
-        // Period 0 draws 0, so the lenient arm equals the strict control and nothing re-exposes.
         ClockScope clock(ANCHOR + 5);
         REQUIRE(EXPECTED_2_ARMS[0] == 0);
         auto context = create(data_of({strict}));
@@ -755,7 +805,6 @@ TEST_CASE("Switchback: a strict-to-lenient refresh keeps a strict mismatch whose
         REQUIRE(context->pending() == 1);
     }
     SECTION("full-on is the lenient arm even before the anchor") {
-        // Lenient full-on serves 1 with no period, so dropping strictness re-resolves.
         ClockScope clock(ANCHOR - 10);
         strict.fullOnVariant = lenient.fullOnVariant = 1;
         auto context = create(data_of({strict}));
@@ -766,7 +815,6 @@ TEST_CASE("Switchback: a strict-to-lenient refresh keeps a strict mismatch whose
         REQUIRE(context->pending() == 2);
     }
     SECTION("a lenient arm that differs re-resolves") {
-        // Period 1 draws 1: dropping strictness changes the arm, so the slot is re-resolved.
         ClockScope clock(ANCHOR + HOUR + 5);
         REQUIRE(EXPECTED_2_ARMS[1] == 1);
         auto context = create(data_of({strict}));
@@ -2218,40 +2266,6 @@ TEST_CASE("Switchback: an attribute write is checked against the edited object a
     REQUIRE(context->treatment("exp_sb") == 1);
     context->set_attribute("tier", "silver");
     REQUIRE(context->treatment("exp_sb") == 0);
-}
-
-TEST_CASE("Switchback: only live and parked slots are registered as switchback assignments",
-          "[switchback][context][exposure]") {
-    ClockScope clock(ANCHOR + 5);
-    SECTION("slots dropped outside a call are unregistered") {
-        auto context = create(data_of({switchback(2, HOUR)}));
-        // Three periods with two retained: one slot is evicted.
-        for (int p = 0; p < 3; ++p) {
-            TestClock::now = ANCHOR + p * HOUR + 5;
-            context->treatment("exp_sb");
-        }
-        REQUIRE(ContextTestAccess::switchback_slots(*context) == 2);
-        REQUIRE(ContextTestAccess::registered_switchback_assignments(*context) == 2);
-        context->refresh(data_of({}));
-        context->treatment("exp_sb");
-        REQUIRE(ContextTestAccess::registered_switchback_assignments(*context) == 0);
-    }
-    SECTION("a slot parked during a call stays registered until the call returns") {
-        auto unit = as_unit(switchback(2, HOUR));
-        auto logger = std::make_shared<ExposureLog>();
-        size_t during = 99;
-        bool refreshed = false;
-        logger->on_exposure = [&](Context& context) {
-            if (refreshed) return;
-            refreshed = true;
-            context.refresh(data_of({unit}));
-            during = ContextTestAccess::registered_switchback_assignments(context);
-        };
-        auto context = create(data_of({switchback(2, HOUR)}), units({{UNIT_TYPE, UID}}), logger);
-        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
-        REQUIRE(during == 1);
-        REQUIRE(ContextTestAccess::registered_switchback_assignments(*context) == 0);
-    }
 }
 
 TEST_CASE("Switchback: reads of unit experiments make no switchback lookup", "[switchback][context][cost]") {

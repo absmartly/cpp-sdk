@@ -6,7 +6,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -39,9 +38,6 @@ struct SwitchbackSlot {
     // and 0.0 compare equal but are different operands).
     std::string audience;
     int audience_data_seq = 0;
-    // The arm a lenient resolution of the same slot serves, when a strict mismatch hid it. A
-    // strictness-only refresh to lenient re-resolves only when this differs from the cached 0.
-    std::optional<int> lenient_variant;
     // Nothing is recorded for it: no linked unit, an ineligible cluster, or no draw. Such a slot
     // is created already exposed.
     bool silent = false;
@@ -61,9 +57,6 @@ struct SwitchbackState {
     // are usable again only after insertion, not while a node handle holds them.
     std::multimap<int64_t, SwitchbackSlot> retired;
     std::multimap<std::string, Assignment> retired_assignments;
-    // Assignment objects that live in switchback slots. Keyed by address, never dereferenced from
-    // this set, so their exposure timestamp can use the call's reading without widening Assignment.
-    std::set<const Assignment*> assignments;
 
     template <typename Map, typename Parked>
     static void retire(Map& map, typename Map::iterator it, Parked& parked, bool in_call) {
@@ -75,9 +68,6 @@ struct SwitchbackState {
     }
 
     void drop(Slots& slots, Slots::iterator it, bool in_call) {
-        // A parked slot keeps its address (node handles move the node), so it stays registered
-        // until release_retired() frees it.
-        if (!in_call) assignments.erase(&it->second.assignment);
         retire(slots, it, retired, in_call);
     }
     void drain(Epoch& epoch, bool in_call) {

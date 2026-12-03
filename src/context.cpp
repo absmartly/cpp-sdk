@@ -323,7 +323,8 @@ int Context::peek(const std::string& experiment_name) {
 // unit got would decide which experiment it is counted in. With no winner, the first held-out
 // candidate supplies its control value. Each candidate visited queues its holdouts' exposures
 // into holdout_events (null for peek). Matches the Java SDK's Context.getVariableAssignment; a
-// switchback competes the same way, at the call's one clock reading.
+// switchback competes the same way, at the call's one clock reading. On return `now` is the
+// winner's exposure time: that reading for a switchback, none for a unit experiment.
 std::pair<const std::string*, Assignment*> Context::variable_assignment(const std::string& key,
                                                                         std::vector<nlohmann::json>* holdout_events,
                                                                         std::optional<int64_t>& now) {
@@ -341,6 +342,7 @@ std::pair<const std::string*, Assignment*> Context::variable_assignment(const st
             enqueue_holdout_exposures(*assignment.holdouts, *holdout_events);
         }
         if (assignment.assigned || assignment.overridden || assignment.rule_override) {
+            if (now && !is_switchback_experiment(*experiment_index)) now.reset();
             return {&experiment_name, &assignment};
         }
         if (assignment.suppressed && suppressed_fallback.second == nullptr) {
@@ -348,6 +350,8 @@ std::pair<const std::string*, Assignment*> Context::variable_assignment(const st
         }
     }
 
+    // Only a unit experiment is held out, so the fallback is stamped when queued.
+    now.reset();
     return suppressed_fallback;
 }
 
@@ -385,7 +389,7 @@ nlohmann::json Context::variable_value(const std::string& key, const nlohmann::j
                 queue_exposure(*experiment_name, *assignment, now);
                 return value;
             }
-            events.push_back(enqueue_exposure(*experiment_name, *assignment, exposure_time(*assignment, now)));
+            events.push_back(enqueue_exposure(*experiment_name, *assignment, now ? *now : now_millis()));
         }
     }
 
@@ -990,12 +994,8 @@ bool Context::holdouts_match(const ExperimentIndex& experiment, const Assignment
 
 void Context::queue_exposure(const std::string& experiment_name, const Assignment& assignment,
                              const std::optional<int64_t>& now) {
-    emit_event("exposure", enqueue_exposure(experiment_name, assignment, exposure_time(assignment, now)));
-}
-
-// A switchback is stamped with the reading that chose its period; a unit experiment when queued.
-int64_t Context::exposure_time(const Assignment& assignment, const std::optional<int64_t>& now) const {
-    return now && switchbacks_ && switchbacks_->assignments.count(&assignment) ? *now : now_millis();
+    // A switchback is stamped with the reading that chose its period; a unit experiment when queued.
+    emit_event("exposure", enqueue_exposure(experiment_name, assignment, now ? *now : now_millis()));
 }
 
 nlohmann::json Context::enqueue_exposure(const std::string& experiment_name, const Assignment& assignment) {

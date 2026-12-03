@@ -558,15 +558,16 @@ fields); there is nothing to call.
   one, and the new value takes effect in the next period. Set cluster attributes
   before the first read of a period. Where the audience decided the arm, a
   refresh that edits the audience so the unit's audience result flips, or
-  changes `audienceStrict` so that an eligible mismatched unit's arm changes,
-  re-resolves the current period; any other audience or `audienceStrict` edit
-  keeps the cached arm and exposes nothing again. An unchanged override and a
-  period won by a matching rule keep their arm. A refresh that changes the
-  experiment id or iteration, the cluster map, the allowed values, the grid or
-  the design starts over, an exposed override included; changes to the burn-in,
-  burn-out, carryover and estimand fields do not. The exposure and publish
-  payloads carry no new fields, and attributes are still published with their
-  timestamps.
+  changes `audienceStrict` for a mismatched unit, re-resolves the current period
+  (the variables and a shared key's winner follow the new definition; an arm
+  already recorded is not recorded again); any other audience or
+  `audienceStrict` edit keeps the cached arm and exposes nothing again. An
+  unchanged override and a period won by a matching rule keep their arm. A
+  refresh that changes the experiment id or iteration, the cluster map, the
+  allowed values, the grid or the design starts over, an exposed override
+  included; changes to the burn-in, burn-out, carryover and estimand fields do
+  not. The exposure and publish payloads carry no new fields, and attributes are
+  still published with their timestamps.
 - `assign_switchback()` and `switchback_permutation()`
   (`absmartly/switchback.h`) expose the platform's draw.
 

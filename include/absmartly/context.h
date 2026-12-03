@@ -268,13 +268,10 @@ private:
                                       int64_t now);
     void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment,
                             const internal::SwitchbackIndex& switchback, int64_t period);
-    int lenient_switchback_variant(const internal::SwitchbackSlot& slot, const ExperimentIndex& experiment,
-                                   const internal::SwitchbackIndex& switchback, int64_t period);
     bool audience_mismatch_for(const ExperimentData& data);
     bool audience_mismatch_for(const std::string& audience) const;
     bool audience_still_matches(const std::string& audience, const Assignment& assignment) const;
     static bool audience_consulted(const internal::SwitchbackSlot& slot);
-    int64_t exposure_time(const Assignment& assignment, const std::optional<int64_t>& now) const;
     const internal::SwitchbackIndex* switchback_index(const ExperimentIndex& experiment) const;
     bool is_switchback_experiment(const ExperimentIndex& experiment) const;
     // Built before anything is installed (map nodes keep their addresses when index moves), so a
