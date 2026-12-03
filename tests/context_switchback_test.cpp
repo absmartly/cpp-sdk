@@ -463,6 +463,22 @@ TEST_CASE("Switchback: a refresh that sets the start starts the grid", "[switchb
     REQUIRE(context->pending() == 1);
 }
 
+TEST_CASE("Switchback: a refresh that moves the start starts over", "[switchback][context][refresh]") {
+    ClockScope clock(ANCHOR + 10);
+    auto context = create(data_of({switchback(2, HOUR)}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
+    TestClock::now = ANCHOR + HOUR + 10;
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    REQUIRE(context->pending() == 2);
+    // Period 0 of the moved grid shares its index with a retained slot of the old one, so only the
+    // identity comparison can tell them apart.
+    auto moved = switchback(2, HOUR);
+    moved.switchbackStartAt = ANCHOR + HOUR;
+    context->refresh(data_of({moved}));
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
+    REQUIRE(context->pending() == 3);
+}
+
 TEST_CASE("Switchback: holdouts never apply to a switchback", "[switchback][context][holdouts]") {
     ClockScope clock;
     // split [0.1, 0.9] holds UID out (arm 0).
@@ -688,6 +704,18 @@ TEST_CASE("Switchback: a strict-to-lenient refresh keeps a strict mismatch whose
             REQUIRE(context->treatment("exp_sb") == 0);
         }
         REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 5, STRICT_MISMATCH)}));
+    }
+    SECTION("traffic miss with a custom assignment: traffic is decided first") {
+        // A custom assignment applies only to a unit in traffic, so lenient serves control too.
+        ClockScope clock(ANCHOR + HOUR + 5);
+        lenient.trafficSplit = strict.trafficSplit = {1.0, 0.0};
+        auto context = create(data_of({strict}));
+        context->set_custom_assignment("exp_sb", 1);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        TestClock::now += 1;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 1);
     }
     SECTION("before the anchor: lenient serves silent control") {
         ClockScope clock(ANCHOR - 10);
@@ -928,6 +956,25 @@ TEST_CASE("Switchback: a strict-mismatched switchback gives way on a shared vari
             std::map<std::string, std::vector<std::string>>{{"sb.arm", {"exp_sb", "exp_unit"}}});
     REQUIRE(context->peek_variable_value("sb.arm", -1) == 11);
     REQUIRE(context->pending() == 0);
+    REQUIRE(context->variable_value("sb.arm", -1) == 11);
+    REQUIRE(published(*context) ==
+            json::array({store_exposure(2, "exp_unit", 1, ANCHOR + HOUR + 3, {true, true, false, true})}));
+}
+
+TEST_CASE("Switchback: a unit winner after a switchback candidate is stamped when queued",
+          "[switchback][context][variables][exposure]") {
+    ClockScope clock;
+    auto sb = switchback(2, HOUR);
+    sb.audience = STRICT_GOLD_AUDIENCE;
+    sb.audienceStrict = true;
+    auto unit = as_unit(switchback(2, "exp_unit", 2, HOUR));
+    unit.variants = {{"A", R"({"sb.arm":10})"}, {"B", R"({"sb.arm":11})"}};
+    unit.fullOnVariant = 1;
+    TestClock::now = ANCHOR + HOUR + 1;
+    auto context = create(data_of({sb, unit}));
+    // The walk reads the clock once for the switchback; the unit winner is stamped at enqueue.
+    TestClock::now = ANCHOR + HOUR + 3;
+    TestClock::next_read = ANCHOR + HOUR + 2;
     REQUIRE(context->variable_value("sb.arm", -1) == 11);
     REQUIRE(published(*context) ==
             json::array({store_exposure(2, "exp_unit", 1, ANCHOR + HOUR + 3, {true, true, false, true})}));
@@ -1204,6 +1251,23 @@ TEST_CASE("Switchback: a clock rewind re-exposes an evicted period at most once"
     const auto exposures = published(*context);
     REQUIRE(exposures[3] == store_exposure(1, "exp_sb", EXPECTED_2_ARMS[0], ANCHOR));
     REQUIRE(exposures[4] == store_exposure(1, "exp_sb", EXPECTED_2_ARMS[1], ANCHOR + HOUR));
+}
+
+TEST_CASE("Switchback: the slot before the anchor does not count against period retention",
+          "[switchback][context][cache]") {
+    ClockScope clock(ANCHOR - 10);
+    auto context = create(data_of({switchback(2, HOUR)}));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    REQUIRE(context->pending() == 0);
+    TestClock::now = ANCHOR + 5;
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
+    TestClock::now = ANCHOR + HOUR + 5;
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    REQUIRE(context->pending() == 2);
+    // Periods 0 and 1 are both retained next to the pre-anchor slot, so a rewind exposes nothing.
+    TestClock::now = ANCHOR + 6;
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
+    REQUIRE(context->pending() == 2);
 }
 
 TEST_CASE("Switchback: an override is re-resolved when the grid changes", "[switchback][context][refresh]") {
