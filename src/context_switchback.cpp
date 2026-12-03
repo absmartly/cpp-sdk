@@ -287,9 +287,10 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             // resolved against (a rule winner never evaluates it), so a strictness edit keeps
             // every other slot and its exposure. A strict mismatch serves control, so the edit
             // keeps the slot when the other definition serves control too: a lenient mismatch
-            // already on 0 made strict, or a strict mismatch whose recorded lenient arm is 0.
+            // already on 0 made strict (an ineligible one included), or a strict mismatch whose
+            // recorded lenient arm is 0.
             const bool strictness_current =
-                data.audienceStrict == slot.audience_strict || !existing.audience_mismatch || !existing.eligible ||
+                data.audienceStrict == slot.audience_strict || !existing.audience_mismatch ||
                 (slot.audience_strict ? slot.lenient_variant == existing.variant : existing.variant == 0);
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&

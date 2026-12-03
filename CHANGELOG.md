@@ -86,9 +86,9 @@
   us (about 3.5 us for the larger model, the rest for the two key lookups that
   skip the switchback fields of an ordinary experiment).
   With a switchback in the same payload, unit-experiment reads are unchanged too
-  (their code is instruction-identical; 50 unit experiments plus one switchback,
-  median of 11 runs: cached `treatment()` 53.1 vs 51.3 ns, `peek()` 50.4 vs 51.7
-  ns, within code placement). A cached switchback read costs about 5 ns more
+  (they add only a check of the experiment's randomization type, no lookup; 50
+  unit experiments plus one switchback, median of 11 runs: cached `treatment()`
+  53.1 vs 51.3 ns, `peek()` 50.4 vs 51.7 ns, within code placement). A cached switchback read costs about 5 ns more
   than in the 1.2.0 development branch (82.6 vs 77.1 ns) because its metadata
   now lives inside `Context`, which keeps `Assignment` and `ExperimentIndex` at
   their 1.1.0 layout.
