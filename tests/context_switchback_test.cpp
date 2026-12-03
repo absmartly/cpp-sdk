@@ -2074,6 +2074,52 @@ TEST_CASE("Switchback: an audienceStrict-only refresh does not evaluate a matche
     REQUIRE(context->pending() == 1);
 }
 
+TEST_CASE("Switchback: an attribute write does not rebuild an ineligible slot that carries a rule",
+          "[switchback][context][rules][cost]") {
+    // Rules are never consulted for an ineligible cluster, so a later write cannot make the slot
+    // stale: a cached read costs the same with a matching rule as without one.
+    ClockScope clock(ANCHOR + 5);
+    const auto cached_read_allocations = [](const char* rules) {
+        auto experiment = switchback(2, HOUR);
+        experiment.assignmentRules = rules;
+        experiment.switchbackClusterValues = std::vector<std::string>{"other-store"};
+        auto context = create(data_of({experiment}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->set_attribute("other", 1);
+        audience_allocations = 0;
+        allocation_observer = &count_audience_allocation;
+        const int variant = context->treatment("exp_sb");
+        allocation_observer = nullptr;
+        REQUIRE(variant == 0);
+        REQUIRE(context->pending() == 0);
+        return audience_allocations.load();
+    };
+    REQUIRE(cached_read_allocations(ASSIGN_VARIANT_1) == cached_read_allocations(""));
+}
+
+TEST_CASE("Switchback: a strictness-only re-resolution keeps the slot's cluster key",
+          "[switchback][context][audience][refresh]") {
+    // Period 1: a key whose draw differs from CLUSTER_KEY's, written mid-period (unsupported),
+    // must not be read by the re-resolution the strictness change triggers.
+    ClockScope clock(ANCHOR + HOUR + 5);
+    std::string other;
+    for (int i = 0; i < 100 && other.empty(); ++i) {
+        const std::string key = "store-" + std::to_string(i);
+        if (assign_switchback(key, 1, SEED, 2) != assign_switchback(CLUSTER_KEY, 1, SEED, 2)) other = key;
+    }
+    REQUIRE_FALSE(other.empty());
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = STRICT_GOLD_AUDIENCE;
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    auto context = create(data_of({strict}));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    context->set_attribute(CLUSTER_PATH, other);
+    context->refresh(data_of({lenient}));
+    TestClock::now += 1;
+    REQUIRE(context->treatment("exp_sb") == assign_switchback(CLUSTER_KEY, 1, SEED, 2));
+}
+
 TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {
     // For UID, traffic seed (1, -1229392769) hashes to 0xCCCCCCCC: exactly 0.8 on java-sdk's and
     // the Collector's 1/0xffffffff scale (the second bucket of 80/20), 0.79999999981 on 1/2^32.
