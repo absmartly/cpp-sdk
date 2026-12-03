@@ -297,8 +297,9 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                     existing.attrs_seq = attrs_seq_;
                     return existing;
                 }
-                // A silent slot recorded nothing itself, but keeps what earlier slots recorded.
-                recorded_variants = std::move(slot.recorded_variants);
+                // A silent slot recorded nothing itself, but keeps what earlier slots recorded. Copied:
+                // if the rebuild throws, the installed slot keeps its history for the retry.
+                recorded_variants = slot.recorded_variants;
                 if (existing.exposed && !slot.silent && !contains(recorded_variants, existing.variant)) {
                     recorded_variants.push_back(existing.variant);
                 }

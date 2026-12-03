@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <new>
 
 using namespace sbtest;
 
@@ -659,6 +660,21 @@ TEST_CASE("Switchback: an audienceStrict-only refresh does not re-expose an inel
         REQUIRE(context->pending() == 2);
         // Each arm is kept once however often the strictness flips.
         REQUIRE(ContextTestAccess::recorded_arms(*context, "exp_sb") == 2);
+    }
+    SECTION("a new period records an arm the previous period already recorded") {
+        // Periods 1 and 3 both draw 1: the record is per period, so period 3 exposes it again.
+        ClockScope clock(ANCHOR + HOUR + 5);
+        REQUIRE(EXPECTED_2_ARMS[1] == 1);
+        REQUIRE(EXPECTED_2_ARMS[3] == 1);
+        auto context = create(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        context->refresh(data_of({strict}));
+        TestClock::now += 1;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        TestClock::now = ANCHOR + 3 * HOUR + 5;
+        context->refresh(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(context->pending() == 3);
     }
     SECTION("alternating strictness before the anchor records full-on and the mismatch once each") {
         ClockScope clock(ANCHOR - 10);
@@ -2176,6 +2192,46 @@ TEST_CASE("Switchback: a strictness-only re-resolution keeps the slot's cluster 
     context->refresh(data_of({lenient}));
     TestClock::now += 1;
     REQUIRE(context->treatment("exp_sb") == assign_switchback(CLUSTER_KEY, 1, SEED, 2));
+}
+
+namespace {
+std::atomic<long> allocations_until_failure{0};
+void fail_one_allocation() {
+    if (allocations_until_failure > 0 && --allocations_until_failure == 0) throw std::bad_alloc();
+}
+}
+
+TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the period's recorded arms",
+          "[switchback][context][audience][refresh]") {
+    // Strict, lenient, strict before the anchor: the mismatch is recorded once. Every allocation of
+    // the last rebuild is failed in turn; the retry after the failure records nothing again.
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = STRICT_GOLD_AUDIENCE;
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    bool failed = true;
+    for (long nth = 1; failed && nth < 1000; ++nth) {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({strict}));
+        failed = false;
+        allocations_until_failure = nth;
+        allocation_observer = &fail_one_allocation;
+        try {
+            context->peek("exp_sb");
+        } catch (const std::bad_alloc&) {
+            failed = true;
+        }
+        allocation_observer = nullptr;
+        allocations_until_failure = 0;
+        INFO("allocation " << nth);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 1);
+    }
+    REQUIRE_FALSE(failed);
 }
 
 TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {

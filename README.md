@@ -559,8 +559,9 @@ fields); there is nothing to call.
   before the first read of a period. Where the audience decided the arm, a
   refresh that edits the audience so the unit's audience result flips, or
   changes `audienceStrict` for a mismatched unit, re-resolves the current period
-  (the variables and a shared key's winner follow the new definition; an arm
-  already recorded in the period is not recorded again); any other audience or
+  (the variables and a shared key's winner follow the new definition; on such a
+  strictness-only change an arm already recorded in the period is not recorded
+  again, while an audience result change re-queues it); any other audience or
   `audienceStrict` edit keeps the cached arm and exposes nothing again. An
   unchanged override and a period won by a matching rule keep their arm. A
   refresh that changes the experiment id or iteration, the cluster map, the
