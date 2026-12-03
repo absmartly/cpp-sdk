@@ -84,14 +84,14 @@
   (81.3 to 83.5 us). Decoding an ordinary payload is slower too: converting 50
   experiments from `nlohmann::json` to `ContextData` takes 77.4 instead of 66.1
   us (about 3.5 us for the larger model, the rest for the two key lookups that
-  skip the switchback fields of an ordinary experiment).
-  With a switchback in the same payload, unit-experiment reads are unchanged too
-  (they add only a check of the experiment's randomization type, no lookup; 50
-  unit experiments plus one switchback, median of 11 runs: cached `treatment()`
-  53.1 vs 51.3 ns, `peek()` 50.4 vs 51.7 ns, within code placement). A cached switchback read costs about 5 ns more
-  than in the 1.2.0 development branch (82.6 vs 77.1 ns) because its metadata
-  now lives inside `Context`, which keeps `Assignment` and `ExperimentIndex` at
-  their 1.1.0 layout.
+  skip the switchback fields of an ordinary experiment). With a switchback in
+  the same payload, unit-experiment reads are unchanged too (they add only a
+  check of the experiment's randomization type, no lookup; 50 unit experiments
+  plus one switchback, median of 11 runs: cached `treatment()` 53.1 vs 51.3 ns,
+  `peek()` 50.4 vs 51.7 ns, within code placement). A cached switchback read
+  costs about 5 ns more than in the 1.2.0 development branch (82.6 vs 77.1 ns)
+  because its metadata now lives inside `Context`, which keeps `Assignment` and
+  `ExperimentIndex` at their 1.1.0 layout.
 
 ## 1.1.0 (2026-12-01)
 
