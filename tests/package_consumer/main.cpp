@@ -1,10 +1,12 @@
 #include <absmartly/context.h>
 #include <absmartly/sdk.h>
 #include <absmartly/sdk_version.h>
+#include <absmartly/switchback.h>
 
 #include <iostream>
 #include <string>
 #include <utility>
+#include <vector>
 
 int main() {
     absmartly::ContextData data;
@@ -43,6 +45,13 @@ int main() {
     if (context.treatment("exp") != 1) {
         std::cerr << "unexpected variant\n";
         return 1;
+    }
+    // The public switchback draw, against two platform golden vectors
+    // (tests/fixtures/switchback/golden-vectors.json).
+    if (absmartly::assign_switchback("market_1", 9, 1, 10) != 1 ||
+        absmartly::switchback_permutation("market_1", 2, 1, 10) != std::vector<int>{4, 1, 5, 3, 6, 7, 0, 9, 2, 8}) {
+        std::cerr << "unexpected switchback draw\n";
+        return 4;
     }
     std::cout << absmartly::SDK_AGENT << "\n";
     return 0;

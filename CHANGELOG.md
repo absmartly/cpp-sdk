@@ -1,5 +1,101 @@
 # Changelog
 
+## 1.2.0 (unreleased)
+
+### Added
+
+- Switchback experiments (R33, cluster-defined), ported from java-sdk#15. New
+  `ExperimentData` fields, appended last and empty by default:
+  `randomizationType`, `switchbackClusters` (an `nlohmann::ordered_json`, so the
+  served unit type order is kept), `switchbackClusterValues`,
+  `switchbackStartAt`, `switchbackPeriodMs`, `switchbackCarryoverDurationMs`,
+  `switchbackBurnInDurationMs`, `switchbackBurnOutDurationMs`,
+  `switchbackDesignType` and `switchbackEstimand`; `from_json`/`to_json`
+  overloads for `nlohmann::ordered_json` on `ExperimentData` and `ContextData`;
+  and `assign_switchback()`/`switchback_permutation()` in
+  `absmartly/switchback.h`, pinned by the platform golden vectors. A switchback
+  serves the variant of the cluster its linked units' attribute selects in the
+  current period. Its exposure is queued once per period under the serving
+  unit, and again only when a change re-queues it (for example an audience,
+  rule, custom or full-on change). Holdouts never apply to a switchback, and
+  it competes for a shared variable key like any other experiment. A
+  switchback's traffic and split-rule buckets use java-sdk's and the
+  Collector's 1/0xffffffff scale, so a unit whose hash lands exactly on a
+  bucket boundary is placed as the Collector places it; unit experiments keep
+  their released scale. Payloads without switchbacks assign and publish
+  exactly as in 1.1.0.
+- The SDK's client preserves cluster-map order even when its member name is
+  Unicode-escaped. Ordinary payloads still use a single JSON parse.
+
+### Changed
+
+- `X-Agent` is now `absmartly-cpp-sdk/1.2.0`; update export/dashboard `agent`
+  filters that match the old exact `absmartly-cpp-sdk/1.1.0` value.
+
+### Notes
+
+- Custom `ContextDataProvider` implementations and direct `ContextData`
+  construction should decode payloads that may contain switchbacks with
+  `nlohmann::ordered_json`. `nlohmann::json` sorts object keys, which changes a
+  multi-source `switchbackClusters` order and therefore its serving unit.
+- A JSON integer attribute value keys a switchback cluster by its decimal text,
+  and every floating-point value (`3.0` included) gives no cluster, as in
+  java-sdk and the Collector. Since `nlohmann::json` keeps `3` and `3.0` apart,
+  no rounding applies here (unlike javascript-sdk, which cannot tell them
+  apart).
+- A switchback exposure is stamped with the clock reading of the call that
+  exposes it, which is also the reading that chose its period, as in java-sdk;
+  unit experiments are still stamped when the exposure is queued.
+- Changing a switchback cluster attribute mid-period is not supported, as in
+  java-sdk and the Collector: the arm cached at the period's first read stays
+  for that period, before the exposure or a re-queued one, and the new value
+  applies from the next period. Set cluster attributes before the first read.
+- A refresh that changes or removes the audience so that the unit's audience
+  result flips re-resolves a cached switchback for the current period (java-sdk
+  keeps it until the period ends). A refresh that changes only `audienceStrict`
+  re-resolves it where the unit mismatches the audience, so the served variables
+  and a shared variable key's winner follow the new definition; an arm already
+  recorded in the period is not recorded again, however often the strictness
+  flips (for example a mismatched unit already drawing control, a traffic miss,
+  before the anchor, or a custom assignment of control), while a silent control
+  before the anchor recorded nothing and a strict mismatch then records its
+  first exposure. This applies only where the audience decided the arm: an
+  unchanged override, a period won by a matching rule and a unit that matches
+  the audience keep their cached arm, and such an edit exposes nothing again.
+  The unit-experiment cache behaves as in 1.1.0.
+- 1.1.0 source keeps compiling: `ContextData` and `ExperimentData` keep their
+  released structured-binding shapes (1 and 19 elements), `Assignment` and
+  `ExperimentIndex` are unchanged from 1.1.0 (the switchback state lives inside
+  `Context`), positional initializers still bind every released member in order,
+  and braced `from_json({...}, model)` calls still select the `nlohmann::json`
+  overload (the `ordered_json` decoders are constrained templates). Reach the
+  switchback fields by name. As in 1.1.0, a type derived from `ExperimentData`
+  has no such shape: a structured binding of it binds every member, so it must
+  now list the 10 new switchback fields too (31 names instead of 21); code using
+  `ExperimentData` itself keeps its 19-element shape. The new fields grow
+  `ExperimentData` (384 to 608 bytes with GCC 15.2) and the `Context` layout;
+  rebuild everything that includes the SDK headers when upgrading.
+- Without a switchback in the payload, reads take the 1.1.0 code path; the only
+  addition on a cached read is one null check. Measured with GCC 15.2 on
+  aarch64, Release, 50 experiments, median of 9 interleaved runs (1.1.0 vs
+  1.2.0): cached `treatment()` 51.7 vs 52.6 ns, cached `peek()` 51.0 vs 52.1 ns
+  (51.5 vs 51.6 ns and 51.2 vs 51.6 ns with functions aligned to 64 bytes, so
+  the difference is within code-placement noise), cached `variable_value()` 71.0
+  vs 70.4 ns, first `treatment()` of an experiment 2,161 vs 2,189 ns, first
+  `peek()` 298 vs 297 ns. Copying the larger `ExperimentData` makes constructing
+  a `Context` about 3% slower (83.9 to 86.5 us) and `refresh()` about 3% slower
+  (81.3 to 83.5 us). Decoding an ordinary payload is slower too: converting 50
+  experiments from `nlohmann::json` to `ContextData` takes 77.4 instead of 66.1
+  us (about 3.5 us for the larger model, the rest for the two key lookups that
+  skip the switchback fields of an ordinary experiment). With a switchback in
+  the same payload, unit-experiment reads are unchanged too (they add only a
+  check of the experiment's randomization type, no lookup; 50 unit experiments
+  plus one switchback, median of 11 runs: cached `treatment()` 53.1 vs 51.3 ns,
+  `peek()` 50.4 vs 51.7 ns, within code placement). A cached switchback read
+  costs about 5 ns more than in the 1.2.0 development branch (82.6 vs 77.1 ns)
+  because its metadata now lives inside `Context`, which keeps `Assignment` and
+  `ExperimentIndex` at their 1.1.0 layout.
+
 ## 1.1.0 (2026-12-01)
 
 ### Added

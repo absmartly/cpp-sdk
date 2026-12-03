@@ -1,5 +1,7 @@
 #include "absmartly/context.h"
 #include "absmartly/errors.h"
+#include "clock.h"
+#include "switchback_state.h"
 
 #include <algorithm>
 #include <charconv>
@@ -9,10 +11,7 @@
 
 namespace absmartly {
 
-static int64_t now_millis() {
-    auto now = std::chrono::system_clock::now();
-    return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-}
+using internal::now_millis;
 
 // Arm 0 always holds the unit out. In a 3-arm holdout, arm 1 holds it out only of
 // covered experiments that are not full-on. The arity is the split's length, never
@@ -161,6 +160,7 @@ void Context::set_unit(const std::string& unit_type, const nlohmann::json& uid) 
     check_not_finalized();
     store_unit(unit_type, uid);
     invalidate_assignments_pinned_with_missing_unit(unit_type);
+    invalidate_absent_switchbacks();
 }
 
 void Context::invalidate_assignments_pinned_with_missing_unit(const std::string& unit_type) {
@@ -292,13 +292,16 @@ void Context::set_custom_assignments(const std::map<std::string, int>& assignmen
 int Context::treatment(const std::string& experiment_name) {
     check_ready(true);
 
+    if (switchbacks_) {
+        return switchback_treatment(experiment_name);
+    }
+
     auto& assignment = get_or_create_assignment(experiment_name);
     // Read before the exposure logger runs: it may refresh or override, replacing this entry.
     const int variant = assignment.variant;
 
     if (!assignment.exposed) {
-        assignment.exposed = true;
-        trigger_exposures(experiment_name, assignment);
+        expose(experiment_name, assignment, std::nullopt);
     }
 
     return variant;
@@ -307,8 +310,10 @@ int Context::treatment(const std::string& experiment_name) {
 int Context::peek(const std::string& experiment_name) {
     check_ready(true);
 
-    auto& assignment = get_or_create_assignment(experiment_name);
-    return assignment.variant;
+    if (switchbacks_) {
+        return switchback_peek(experiment_name);
+    }
+    return get_or_create_assignment(experiment_name).variant;
 }
 
 // The candidates for a key are the experiments whose variants define it, by id ascending. The
@@ -317,9 +322,12 @@ int Context::peek(const std::string& experiment_name) {
 // not define the key the caller default applies; later candidates are not tried, or the arm the
 // unit got would decide which experiment it is counted in. With no winner, the first held-out
 // candidate supplies its control value. Each candidate visited queues its holdouts' exposures
-// into holdout_events (null for peek). Matches the Java SDK's Context.getVariableAssignment.
+// into holdout_events (null for peek). Matches the Java SDK's Context.getVariableAssignment; a
+// switchback competes the same way, at the call's one clock reading. On return `now` is the
+// winner's exposure time: that reading for a switchback, none for a unit experiment.
 std::pair<const std::string*, Assignment*> Context::variable_assignment(const std::string& key,
-                                                                        std::vector<nlohmann::json>* holdout_events) {
+                                                                        std::vector<nlohmann::json>* holdout_events,
+                                                                        std::optional<int64_t>& now) {
     auto var_it = index_variables_.find(key);
     if (var_it == index_variables_.end()) {
         return {nullptr, nullptr};
@@ -328,11 +336,13 @@ std::pair<const std::string*, Assignment*> Context::variable_assignment(const st
     std::pair<const std::string*, Assignment*> suppressed_fallback{nullptr, nullptr};
     for (const auto* experiment_index : var_it->second) {
         const std::string& experiment_name = experiment_index->data->name;
-        auto& assignment = get_or_create_assignment(experiment_name, experiment_index);
+        auto& assignment = switchbacks_ ? get_or_create_assignment(experiment_name, experiment_index, now)
+                                        : get_or_create_assignment(experiment_name, experiment_index);
         if (holdout_events != nullptr && assignment.holdouts) {
             enqueue_holdout_exposures(*assignment.holdouts, *holdout_events);
         }
         if (assignment.assigned || assignment.overridden || assignment.rule_override) {
+            if (now && !is_switchback_experiment(*experiment_index)) now.reset();
             return {&experiment_name, &assignment};
         }
         if (assignment.suppressed && suppressed_fallback.second == nullptr) {
@@ -340,6 +350,7 @@ std::pair<const std::string*, Assignment*> Context::variable_assignment(const st
         }
     }
 
+    // A held-out fallback queues only its holdouts' exposures, never its own.
     return suppressed_fallback;
 }
 
@@ -349,7 +360,15 @@ nlohmann::json Context::variable_value(const std::string& key, const nlohmann::j
     // No event logger runs until every exposure of this read is queued, so a logger that
     // refreshes or finalizes cannot change the walk or leave part of the read unpublished.
     std::vector<nlohmann::json> events;
-    auto [experiment_name, assignment] = variable_assignment(key, &events);
+    std::optional<int64_t> now;
+    auto [experiment_name, assignment] = variable_assignment(key, &events, now);
+    if (events.empty() && (assignment == nullptr || assignment->exposed)) {
+        if (assignment == nullptr) return default_value;
+        auto value_it = assignment->variables.find(key);
+        return value_it != assignment->variables.end() ? value_it->second : default_value;
+    }
+    // Only an exposure runs the event logger, which may call back in and drop state.
+    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
     if (assignment == nullptr) {
         for (const auto& event : events) {
             emit_event("exposure", event);
@@ -366,10 +385,10 @@ nlohmann::json Context::variable_value(const std::string& key, const nlohmann::j
         if (!assignment->suppressed || assignment->overridden || assignment->rule_override) {
             if (events.empty()) {
                 // No holdout exposures: no batch, as in 1.0.1.
-                queue_exposure(*experiment_name, *assignment);
+                queue_exposure(*experiment_name, *assignment, now);
                 return value;
             }
-            events.push_back(enqueue_exposure(*experiment_name, *assignment));
+            events.push_back(enqueue_exposure(*experiment_name, *assignment, now ? *now : now_millis()));
         }
     }
 
@@ -382,7 +401,8 @@ nlohmann::json Context::variable_value(const std::string& key, const nlohmann::j
 nlohmann::json Context::peek_variable_value(const std::string& key, const nlohmann::json& default_value) {
     check_ready(true);
 
-    const auto* assignment = variable_assignment(key, nullptr).second;
+    std::optional<int64_t> now;
+    const auto* assignment = variable_assignment(key, nullptr, now).second;
     if (assignment == nullptr) {
         return default_value;
     }
@@ -653,10 +673,14 @@ void Context::refresh(const ContextData& new_data) {
     std::map<std::string, std::vector<const ExperimentIndex*>> index_variables;
     std::vector<nlohmann::json> errors;
     index_data(installed, index, index_variables, errors);
+    auto switchback_index = index_switchbacks(index);
+    auto switchback_by_entry = switchback_entries(index, switchback_index);
     // Moving keeps the element addresses the new index points to.
     data_ = std::move(installed);
     index_ = std::move(index);
     index_variables_ = std::move(index_variables);
+    switchback_index_ = std::move(switchback_index);
+    switchback_by_entry_ = std::move(switchback_by_entry);
     ++data_seq_;
 
     for (const auto& name : unloaded_overrides) {
@@ -673,6 +697,7 @@ void Context::refresh(const ContextData& new_data) {
             assignments_.erase(name);
         }
     }
+    retire_replaced_switchbacks();
     hashes_.clear();
     assigners_.clear();
 
@@ -784,21 +809,7 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
                 // assignment are not consulted, so a holdout beats all of them.
                 assignment.variant = 0;
             } else {
-                if (!exp_data.audience.is_null()) {
-                    std::string audience_str;
-                    if (exp_data.audience.is_string()) {
-                        audience_str = exp_data.audience.get<std::string>();
-                    } else {
-                        audience_str = exp_data.audience.dump();
-                    }
-
-                    if (!audience_str.empty()) {
-                        auto result = audience_matcher_.evaluate(audience_str, get_attributes_map());
-                        if (result.has_value()) {
-                            assignment.audience_mismatch = !result.value();
-                        }
-                    }
-                }
+                assignment.audience_mismatch = audience_mismatch_for(exp_data);
 
                 if (exp_data.audienceStrict && assignment.audience_mismatch) {
                     assignment.variant = 0;
@@ -864,11 +875,27 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
     return assignments_[experiment_name];
 }
 
-void Context::trigger_exposures(const std::string& experiment_name, const Assignment& assignment) {
+// treatment()'s exposure tail, shared by unit experiments and switchbacks. Never inlined, and
+// `now` is taken by value, so treatment()'s cached path keeps no address-taken local (and no
+// stack canary).
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+void Context::expose(const std::string& experiment_name, Assignment& assignment, std::optional<int64_t> now) {
+    // Only an exposure runs the event logger, which may call back in and drop or load state.
+    const internal::SwitchbackCallGuard guard(call_depth_, switchbacks_);
+    assignment.exposed = true;
+    trigger_exposures(experiment_name, assignment, now);
+}
+
+void Context::trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
+                                const std::optional<int64_t>& now) {
     const bool own = !assignment.suppressed || assignment.overridden || assignment.rule_override;
     if (!assignment.holdouts) {
         if (own) {
-            queue_exposure(experiment_name, assignment);
+            queue_exposure(experiment_name, assignment, now);
         }
         return;
     }
@@ -964,17 +991,24 @@ bool Context::holdouts_match(const ExperimentIndex& experiment, const Assignment
     return true;
 }
 
-void Context::queue_exposure(const std::string& experiment_name, const Assignment& assignment) {
-    emit_event("exposure", enqueue_exposure(experiment_name, assignment));
+void Context::queue_exposure(const std::string& experiment_name, const Assignment& assignment,
+                             const std::optional<int64_t>& now) {
+    // A switchback is stamped with the reading that chose its period; a unit experiment when queued.
+    emit_event("exposure", enqueue_exposure(experiment_name, assignment, now ? *now : now_millis()));
 }
 
 nlohmann::json Context::enqueue_exposure(const std::string& experiment_name, const Assignment& assignment) {
+    return enqueue_exposure(experiment_name, assignment, now_millis());
+}
+
+nlohmann::json Context::enqueue_exposure(const std::string& experiment_name, const Assignment& assignment,
+                                         int64_t exposed_at) {
     Exposure exposure;
     exposure.id = assignment.id;
     exposure.name = experiment_name;
     exposure.unit = assignment.unit_type;
     exposure.variant = assignment.variant;
-    exposure.exposedAt = now_millis();
+    exposure.exposedAt = exposed_at;
     exposure.assigned = assignment.assigned;
     exposure.eligible = assignment.eligible;
     exposure.overridden = assignment.overridden;
@@ -1084,9 +1118,14 @@ void Context::build_index() {
     std::map<std::string, std::vector<const ExperimentIndex*>> index_variables;
     std::vector<nlohmann::json> errors;
     index_data(data_, index, index_variables, errors);
+    auto switchback_index = index_switchbacks(index);
+    auto switchback_by_entry = switchback_entries(index, switchback_index);
     index_ = std::move(index);
     index_variables_ = std::move(index_variables);
+    switchback_index_ = std::move(switchback_index);
+    switchback_by_entry_ = std::move(switchback_by_entry);
     ++data_seq_;
+    retire_replaced_switchbacks();
     // Reported once the index is installed, so a logger reading the context sees the new data.
     for (const auto& error : errors) {
         emit_event("error", error);
@@ -1102,6 +1141,11 @@ bool Context::experiment_matches(const ExperimentData& experiment, const Assignm
 }
 
 std::optional<RuleResolution> Context::resolve_rule(const ExperimentIndex& experiment, bool unit_pinned_missing) {
+    return resolve_rule(experiment, experiment.data->unitType, unit_pinned_missing);
+}
+
+std::optional<RuleResolution> Context::resolve_rule(const ExperimentIndex& experiment, const std::string& unit_type,
+                                                   bool unit_pinned_missing) {
     if (experiment.assignment_rules.is_null()) {
         return std::nullopt;
     }
@@ -1128,7 +1172,6 @@ std::optional<RuleResolution> Context::resolve_rule(const ExperimentIndex& exper
 
     // Without the unit there is nothing to randomise over: the experiment's own no-unit
     // result applies (the full-on variant, or 0 when it is not full-on).
-    const std::string& unit_type = data.unitType;
     std::string hashed;
     if (!unit_type.empty() && !unit_pinned_missing && units_.count(unit_type) > 0) {
         hashed = unit_hash(unit_type);
@@ -1142,8 +1185,12 @@ std::optional<RuleResolution> Context::resolve_rule(const ExperimentIndex& exper
         assigner_it = assigners_.emplace(unit_type, VariantAssigner(hashed)).first;
     }
     // The experiment's own seed: a rule whose split equals the experiment's keeps every
-    // unit on the variant it would have had anyway.
-    return RuleResolution{assigner_it->second.assign(action->split, data.seedHi, data.seedLo), false};
+    // unit on the variant it would have had anyway. A switchback uses the reference scale, as
+    // the Collector; unit experiments keep their released scale.
+    const auto& assigner = assigner_it->second;
+    return RuleResolution{is_switchback_experiment(experiment) ? assigner.assign_holdout(action->split, data.seedHi, data.seedLo)
+                                                : assigner.assign(action->split, data.seedHi, data.seedLo),
+                          false};
 }
 
 bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assignment) {
@@ -1163,7 +1210,9 @@ bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assign
     // An exposed split resolved without its unit keeps resolving as if the unit were
     // still missing, so a unit set afterwards cannot switch the variant the user saw.
     const bool unit_pinned_missing = assignment.exposed && assignment.rule_missing_unit;
-    auto rule = resolve_rule(experiment, unit_pinned_missing);
+    // A switchback's split rule randomises over the unit that serves it.
+    const std::string& unit_type = is_switchback_experiment(experiment) ? assignment.unit_type : experiment.data->unitType;
+    auto rule = resolve_rule(experiment, unit_type, unit_pinned_missing);
 
     if (rule.has_value() != assignment.rule_override ||
         (rule.has_value() && rule->variant != assignment.variant)) {
@@ -1181,6 +1230,28 @@ bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assign
         assignment.rule_missing_unit = rule->missing_unit;
     }
     return true;
+}
+
+// The audience result a resolution records now: no audience, or one that cannot be evaluated,
+// is no mismatch.
+bool Context::audience_mismatch_for(const ExperimentData& data) {
+    if (data.audience.is_null()) return false;
+    return data.audience.is_string() ? audience_mismatch_for(data.audience.get_ref<const std::string&>())
+                                     : audience_mismatch_for(data.audience.dump());
+}
+
+bool Context::audience_mismatch_for(const std::string& audience) const {
+    if (audience.empty()) return false;
+    const auto result = audience_matcher_.evaluate(audience, get_attributes_map());
+    return result.has_value() && !*result;
+}
+
+// After an attribute write, a cached switchback whose resolution consulted `audience` is stale
+// only if its audience result flips. Whether an audience evaluates depends only on its text, so
+// an unevaluable one stays no mismatch, as at resolution. The caller advances attrs_seq.
+bool Context::audience_still_matches(const std::string& audience, const Assignment& assignment) const {
+    if (attrs_seq_ <= assignment.attrs_seq) return true;
+    return audience_mismatch_for(audience) == assignment.audience_mismatch;
 }
 
 bool Context::audience_matches(const ExperimentData& experiment, Assignment& assignment) {

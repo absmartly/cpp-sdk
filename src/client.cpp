@@ -98,8 +98,19 @@ std::future<ContextData> Client::get_context_data() {
         }
 
         std::string body(response.content.begin(), response.content.end());
-        auto j = nlohmann::json::parse(body);
-        return j.get<ContextData>();
+        // Parse ordinary payloads once, including escaped names and string values. Only an
+        // object-valued cluster-map member needs a second parse to recover its served object order.
+        const auto payload = nlohmann::json::parse(body);
+        const auto experiments = payload.find("experiments");
+        if (experiments != payload.end() && experiments->is_array()) {
+            for (const auto& experiment : *experiments) {
+                const auto clusters = experiment.find("switchbackClusters");
+                if (clusters != experiment.end() && clusters->is_object()) {
+                    return nlohmann::ordered_json::parse(body).get<ContextData>();
+                }
+            }
+        }
+        return payload.get<ContextData>();
     });
 }
 

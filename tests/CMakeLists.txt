@@ -6,6 +6,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(Catch2)
 
 add_executable(absmartly_tests
+  released_bindings_test.cpp
   murmur3_test.cpp
   md5_test.cpp
   variant_assigner_test.cpp
@@ -17,6 +18,10 @@ add_executable(absmartly_tests
   system_attributes_test.cpp
   assignment_rules_test.cpp
   holdouts_test.cpp
+  switchback_test.cpp
+  context_switchback_test.cpp
+  switchback_cluster_test.cpp
+  switchback_client_test.cpp
   http_integration_test.cpp
   shared_variable_key_test.cpp
   client_test.cpp
@@ -30,6 +35,15 @@ include(CTest)
 include(Catch)
 catch_discover_tests(absmartly_tests)
 target_compile_definitions(absmartly_tests PRIVATE ABSMARTLY_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
+# Released 1.1.0 consumer source shapes (structured bindings, positional initializers, braced
+# from_json calls) must keep compiling.
+add_library(absmartly_released_source_compat_check OBJECT released_source_compat_check.cpp)
+target_link_libraries(absmartly_released_source_compat_check PRIVATE absmartly-sdk)
+add_dependencies(absmartly_tests absmartly_released_source_compat_check)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(absmartly_released_source_compat_check PRIVATE -Wall -Wextra -Werror)
+endif()
 
 # Public headers stay clean under strict consumer warnings.
 add_library(absmartly_public_headers_check OBJECT public_headers_check.cpp)

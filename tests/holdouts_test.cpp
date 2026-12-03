@@ -20,7 +20,13 @@ static std::atomic<long> g_allocations{0};
 // When positive, the allocation that brings it to zero throws (one-shot failure injection).
 static std::atomic<long> g_fail_after{0};
 
+// Test-only observation of work performed during a value copy (never used by production code).
+void (*allocation_observer)() = nullptr;
+void (*sized_allocation_observer)(std::size_t) = nullptr;
+
 void* operator new(std::size_t size) {
+    if (allocation_observer) allocation_observer();
+    if (sized_allocation_observer) sized_allocation_observer(size);
     ++g_allocations;
     if (g_fail_after.load() > 0 && --g_fail_after == 0) throw std::bad_alloc();
     if (void* p = std::malloc(size ? size : 1)) return p;
@@ -387,18 +393,20 @@ TEST_CASE("Holdout arms: the arity comes from the split, not holdoutType", "[hol
 
 // --- Missing units and malformed coverage ------------------------------------------------------
 
-TEST_CASE("Holdouts: an unconfigured unit type gets control and publishes nothing", "[holdouts]") {
+TEST_CASE("Holdouts: an unconfigured unit type gets control and publishes no holdout exposure", "[holdouts]") {
     Context context(config_with(UID),
                     data_of({new_holdout(11, "holdout_user", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO, "user_id")},
                             {covered_by(new_experiment(1, "exp_user_holdout", "user_id", 0), {11})}));
 
     REQUIRE(context.peek("exp_user_holdout") == 0);
-    context.treatment("exp_user_holdout");
+    REQUIRE(context.treatment("exp_user_holdout") == 0);
     // The experiment's own unassigned exposure (no unit) is unchanged from an uncovered one;
     // the holdout cannot be evaluated, so it publishes nothing.
     const auto event = context.publish();
-    REQUIRE(std::none_of(event.exposures.begin(), event.exposures.end(),
-                         [](const Exposure& e) { return e.id == 11; }));
+    REQUIRE(event.exposures.size() == 1);
+    REQUIRE(event.exposures[0].id == 1);
+    REQUIRE(event.exposures[0].variant == 0);
+    REQUIRE_FALSE(event.exposures[0].assigned);
 }
 
 TEST_CASE("Holdouts: assigns normally without a holdouts key", "[holdouts]") {
@@ -640,7 +648,7 @@ TEST_CASE("Holdouts: experiments evaluated before and after a same-iteration ari
     REQUIRE(context.treatment("exp_arity_consistency_pre") == NORMAL_VARIANT);
 }
 
-TEST_CASE("Holdouts: a refresh between the decision and the holdout trigger publishes the decision's epoch",
+TEST_CASE("Holdouts: a refresh from the exposure logger keeps the queued epoch; the next decision uses the new one",
           "[holdouts][refresh]") {
     auto iteration_2 = new_holdout(11, "holdout_h", HOLDOUT_A_SEED_HI, HOLDOUT_A_SEED_LO);
     iteration_2.iteration = 2;
@@ -657,6 +665,12 @@ TEST_CASE("Holdouts: a refresh between the decision and the holdout trigger publ
 
     REQUIRE(context.treatment("exp_epoch_race") == NORMAL_VARIANT);
     require_published(context, {own_exposure(1, "exp_epoch_race", NORMAL_VARIANT), holdout_exposure(11, "holdout_h", 1)});
+
+    // The next decision uses iteration 2, whose seeds hold the unit out: control, and only the
+    // holdout's arm-0 exposure.
+    logger->on_exposure = nullptr;
+    REQUIRE(context.treatment("exp_epoch_race") == 0);
+    require_published(context, {holdout_exposure(11, "holdout_h", 0)});
 }
 
 // --- Late units ---------------------------------------------------------------------------------
@@ -1028,11 +1042,15 @@ void require_held_out_by(const std::string& uid, const HoldoutData& holdout) {
 
 void require_not_held_out(const std::string& uid, const HoldoutData& holdout) {
     auto context = verdict_context(uid, {holdout});
+    // The arm the unit draws is not checked: an unsuppressed unit can still draw control.
     context->treatment("verdict_vectors_experiment");
     const auto event = context->publish();
-    REQUIRE(std::any_of(event.exposures.begin(), event.exposures.end(), [&](const Exposure& e) {
-        return e.id == holdout.id && e.name == holdout.name && e.variant == 1;
-    }));
+    // Its own exposure first, then the passing holdout's arm 1: a passing holdout does not suppress.
+    REQUIRE(event.exposures.size() == 2);
+    REQUIRE(event.exposures[0].name == "verdict_vectors_experiment");
+    REQUIRE(event.exposures[1].id == holdout.id);
+    REQUIRE(event.exposures[1].name == holdout.name);
+    REQUIRE(event.exposures[1].variant == 1);
 }
 
 } // namespace
@@ -2532,5 +2550,30 @@ TEST_CASE("Holdouts: a refresh that fails while copying or indexing leaves the i
         REQUIRE(context.data().holdouts.size() == 1);
         REQUIRE(context.peek("exp_old") == 0);
         REQUIRE(context.peek_variable_value("color", "default") == "control");
+    }
+}
+
+TEST_CASE("Switchback cost: a cached read revalidates once after an unrelated attribute, then allocates nothing",
+          "[switchback][cost]") {
+    // The slot records the attribute sequence its rules were checked against, so later reads skip
+    // the rule check until another attribute is set.
+    ExperimentData experiment = new_experiment(1, "exp_sb");
+    experiment.randomizationType = "switchback";
+    experiment.switchbackClusters = nlohmann::ordered_json{{UNIT_TYPE, "city"}};
+    experiment.switchbackStartAt = 0;
+    experiment.switchbackPeriodMs = int64_t{1} << 50;
+    // A split rule's action allocates its percentages, so a re-evaluation shows as an allocation.
+    experiment.assignmentRules = R"({"rules":[{"type":"split","environments":[],"percentages":"50/50"}]})";
+    Context context(config_with(UID), data_of({}, {experiment}));
+    context.set_attribute("city", "Lisboa");
+    const int variant = context.treatment("exp_sb");
+    context.set_attribute("unrelated", 1);
+    int read = -1;
+    // The first read after the write re-evaluates the split rule, which allocates.
+    REQUIRE(allocations_of([&] { read = context.treatment("exp_sb"); }) > 0);
+    REQUIRE(read == variant);
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(allocations_of([&] { read = context.treatment("exp_sb"); }) == 0);
+        REQUIRE(read == variant);
     }
 }
