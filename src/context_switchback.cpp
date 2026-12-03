@@ -54,10 +54,11 @@ Context::index_switchbacks(const std::map<std::string, ExperimentIndex>& index) 
         // An unchanged identity keeps its generation, and so its slots; anything else, including a
         // definition that was removed or a unit experiment in the previous load, starts a new one.
         // index_ is still the one being replaced.
-        const auto previous = index_.find(name);
+        // switchback_index_ holds exactly the switchbacks of index_, so a hit there has an index_ entry.
         const auto previous_switchback = switchback_index_.find(name);
-        const bool kept = previous != index_.end() && previous_switchback != switchback_index_.end() &&
-                          switchback->same_identity(*entry.data, *previous_switchback->second, *previous->second.data);
+        const bool kept = previous_switchback != switchback_index_.end() &&
+                          switchback->same_identity(*entry.data, *previous_switchback->second,
+                                                    *index_.find(name)->second.data);
         switchback->generation = kept ? previous_switchback->second->generation : ++switchbacks_->generation_counter;
         result.emplace(name, std::move(switchback));
     }

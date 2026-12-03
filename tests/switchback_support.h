@@ -164,6 +164,11 @@ struct ContextTestAccess {
         return current_slot(context, name).audience;
     }
     // Slots dropped while a call was in progress, parked until the outermost call returns.
+    // Assignments registered as switchback slots: exactly the live and parked slots, so a freed
+    // slot's address can never stamp a later unit assignment with a switchback's reading.
+    static size_t registered_switchback_assignments(Context& context) {
+        return context.switchbacks_ ? context.switchbacks_->assignments.size() : 0;
+    }
     static size_t retired_slots(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired.size() : 0;
     }
