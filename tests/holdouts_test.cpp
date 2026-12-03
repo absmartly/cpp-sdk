@@ -22,9 +22,12 @@ static std::atomic<long> g_fail_after{0};
 
 // Test-only observation of work performed during a value copy (never used by production code).
 void (*allocation_observer)() = nullptr;
+// The same, given the size requested.
+void (*sized_allocation_observer)(std::size_t) = nullptr;
 
 void* operator new(std::size_t size) {
     if (allocation_observer) allocation_observer();
+    if (sized_allocation_observer) sized_allocation_observer(size);
     ++g_allocations;
     if (g_fail_after.load() > 0 && --g_fail_after == 0) throw std::bad_alloc();
     if (void* p = std::malloc(size ? size : 1)) return p;

@@ -2194,17 +2194,27 @@ TEST_CASE("Switchback: a strictness-only re-resolution keeps the slot's cluster 
     REQUIRE(context->treatment("exp_sb") == assign_switchback(CLUSTER_KEY, 1, SEED, 2));
 }
 
+extern void (*sized_allocation_observer)(std::size_t);
+
 namespace {
 std::atomic<long> allocations_until_failure{0};
 void fail_one_allocation() {
     if (allocations_until_failure > 0 && --allocations_until_failure == 0) throw std::bad_alloc();
 }
+// Only a slot map node is this large: fails the first one requested.
+void fail_slot_node_allocation(std::size_t size) {
+    if (size >= sizeof(internal::SwitchbackSlot)) {
+        sized_allocation_observer = nullptr;
+        throw std::bad_alloc();
+    }
+}
 }
 
 TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the period's recorded arms",
           "[switchback][context][audience][refresh]") {
-    // Strict, lenient, strict before the anchor: the mismatch is recorded once. Every allocation of
-    // the last rebuild is failed in turn; the retry after the failure records nothing again.
+    // Strict, lenient, strict before the anchor: the mismatch is recorded once. Each allocation of
+    // the last rebuild up to its audience evaluation (which absorbs a failure) fails in turn, and
+    // then the slot's node; the retry after the failure records nothing again.
     auto lenient = switchback(2, HOUR);
     lenient.audience = STRICT_GOLD_AUDIENCE;
     auto strict = lenient;
@@ -2232,6 +2242,18 @@ TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the pe
         REQUIRE(context->pending() == 1);
     }
     REQUIRE_FALSE(failed);
+
+    ClockScope clock(ANCHOR - 10);
+    auto context = create(data_of({strict}));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    context->refresh(data_of({lenient}));
+    REQUIRE(context->treatment("exp_sb") == 0);
+    context->refresh(data_of({strict}));
+    sized_allocation_observer = &fail_slot_node_allocation;
+    REQUIRE_THROWS_AS(context->peek("exp_sb"), std::bad_alloc);
+    sized_allocation_observer = nullptr;
+    REQUIRE(context->treatment("exp_sb") == 0);
+    REQUIRE(context->pending() == 1);
 }
 
 TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {

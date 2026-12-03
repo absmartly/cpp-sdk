@@ -342,10 +342,14 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
     assignment.exposed = slot.silent || contains(recorded_variants, assignment.variant);
     slot.recorded_variants = std::move(recorded_variants);
 
+    // The node is allocated before the cached slot goes, so a bad_alloc leaves that slot and its
+    // recorded arms installed; moving the node in does not allocate.
+    SwitchbackState::Slots staged;
+    staged.emplace(period, std::move(slot));
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);
     }
-    auto& installed = slots.emplace(period, std::move(slot)).first->second;
+    auto& installed = slots.insert(staged.extract(staged.begin())).position->second;
 
     if (period != NO_SWITCHBACK_PERIOD) {
         // At most RETAINED_PERIODS periods are kept; the lowest index other than this one goes, so
