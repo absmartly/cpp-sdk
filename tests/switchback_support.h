@@ -173,6 +173,7 @@ struct ContextTestAccess {
         return context.switchbacks_ ? context.switchbacks_->retired.size() : 0;
     }
     static int call_depth(const Context& context) { return context.call_depth_; }
+    static unsigned long long switchback_lookups(const Context& context) { return context.switchback_lookups_; }
     static size_t retired_assignments(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired_assignments.size() : 0;
     }

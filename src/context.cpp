@@ -671,11 +671,13 @@ void Context::refresh(const ContextData& new_data) {
     std::vector<nlohmann::json> errors;
     index_data(installed, index, index_variables, errors);
     auto switchback_index = index_switchbacks(index);
+    auto switchback_by_entry = switchback_entries(index, switchback_index);
     // Moving keeps the element addresses the new index points to.
     data_ = std::move(installed);
     index_ = std::move(index);
     index_variables_ = std::move(index_variables);
     switchback_index_ = std::move(switchback_index);
+    switchback_by_entry_ = std::move(switchback_by_entry);
     ++data_seq_;
 
     for (const auto& name : unloaded_overrides) {
@@ -1118,9 +1120,11 @@ void Context::build_index() {
     std::vector<nlohmann::json> errors;
     index_data(data_, index, index_variables, errors);
     auto switchback_index = index_switchbacks(index);
+    auto switchback_by_entry = switchback_entries(index, switchback_index);
     index_ = std::move(index);
     index_variables_ = std::move(index_variables);
     switchback_index_ = std::move(switchback_index);
+    switchback_by_entry_ = std::move(switchback_by_entry);
     ++data_seq_;
     retire_replaced_switchbacks();
     // Reported once the index is installed, so a logger reading the context sees the new data.
@@ -1185,7 +1189,7 @@ std::optional<RuleResolution> Context::resolve_rule(const ExperimentIndex& exper
     // unit on the variant it would have had anyway. A switchback uses the reference scale, as
     // the Collector; unit experiments keep their released scale.
     const auto& assigner = assigner_it->second;
-    return RuleResolution{switchback_index(experiment) ? assigner.assign_holdout(action->split, data.seedHi, data.seedLo)
+    return RuleResolution{is_switchback_experiment(experiment) ? assigner.assign_holdout(action->split, data.seedHi, data.seedLo)
                                                 : assigner.assign(action->split, data.seedHi, data.seedLo),
                           false};
 }
@@ -1208,7 +1212,7 @@ bool Context::rule_matches(const ExperimentIndex& experiment, Assignment& assign
     // still missing, so a unit set afterwards cannot switch the variant the user saw.
     const bool unit_pinned_missing = assignment.exposed && assignment.rule_missing_unit;
     // A switchback's split rule randomises over the unit that serves it.
-    const std::string& unit_type = switchback_index(experiment) ? assignment.unit_type : experiment.data->unitType;
+    const std::string& unit_type = is_switchback_experiment(experiment) ? assignment.unit_type : experiment.data->unitType;
     auto rule = resolve_rule(experiment, unit_type, unit_pinned_missing);
 
     if (rule.has_value() != assignment.rule_override ||

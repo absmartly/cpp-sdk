@@ -558,7 +558,7 @@ fields); there is nothing to call.
   one, and the new value takes effect in the next period. Set cluster
   attributes before the first read of a period. Where the audience decided the
   arm, a refresh that edits the audience so the unit's audience result flips,
-  or changes `audienceStrict` for an eligible unit that mismatches the audience,
+  or changes `audienceStrict` so that an eligible mismatched unit's arm changes,
   re-resolves the current period; any other audience or `audienceStrict` edit
   keeps the cached arm and exposes nothing again. An unchanged override and a
   period won by a matching rule keep their arm. A refresh that changes the

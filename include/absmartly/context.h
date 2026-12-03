@@ -264,16 +264,24 @@ private:
     Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment,
                                          std::optional<int64_t>& now);
     Assignment& switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
+                                      const internal::SwitchbackIndex& switchback,
                                       int64_t now);
-    void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment, int64_t period);
+    void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment,
+                            const internal::SwitchbackIndex& switchback, int64_t period);
     int lenient_switchback_variant(const internal::SwitchbackSlot& slot, const ExperimentIndex& experiment,
-                                   int64_t period);
+                                   const internal::SwitchbackIndex& switchback, int64_t period);
     bool audience_mismatch_for(const ExperimentData& data);
     bool audience_mismatch_for(const std::string& audience) const;
     bool audience_still_matches(const std::string& audience, const Assignment& assignment) const;
     static bool audience_consulted(const internal::SwitchbackSlot& slot);
     int64_t exposure_time(const Assignment& assignment, const std::optional<int64_t>& now) const;
     const internal::SwitchbackIndex* switchback_index(const ExperimentIndex& experiment) const;
+    bool is_switchback_experiment(const ExperimentIndex& experiment) const;
+    // Built before anything is installed (map nodes keep their addresses when index moves), so a
+    // failure leaves the installed data untouched.
+    static std::map<const ExperimentIndex*, const internal::SwitchbackIndex*> switchback_entries(
+        const std::map<std::string, ExperimentIndex>& index,
+        const std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>>& switchback_index);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment,
                                     int64_t exposed_at);
     std::optional<RuleResolution> resolve_rule(const ExperimentIndex& experiment, const std::string& unit_type,
@@ -290,9 +298,13 @@ private:
 
     // Null until the first data load that has a switchback.
     std::shared_ptr<internal::SwitchbackState> switchbacks_;
-    // Switchback metadata for index_, keyed by experiment name. Kept outside released public
-    // aggregates so their member layout and structured-binding shape stay as in 1.1.0.
+    // Switchback metadata for index_, keyed by experiment name and, for reads, by the address of
+    // its index_ entry (map nodes never move). Kept outside released public aggregates so their
+    // member layout and structured-binding shape stay as in 1.1.0.
     std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>> switchback_index_;
+    std::map<const ExperimentIndex*, const internal::SwitchbackIndex*> switchback_by_entry_;
+    // Lookups in switchback_by_entry_, so tests can pin that unit reads make none.
+    mutable unsigned long long switchback_lookups_ = 0;
     // treatment() and variable_value() calls in progress, re-entrant ones included.
     int call_depth_ = 0;
 

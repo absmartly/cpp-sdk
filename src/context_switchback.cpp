@@ -65,10 +65,28 @@ Context::index_switchbacks(const std::map<std::string, ExperimentIndex>& index) 
     return result;
 }
 
+// Whether this load serves the experiment as a switchback, without a name lookup: index_ and
+// switchback_index_ are installed together, so the definition's own field decides.
+bool Context::is_switchback_experiment(const ExperimentIndex& experiment) const {
+    return !switchback_index_.empty() && is_switchback(*experiment.data);
+}
+
 const SwitchbackIndex* Context::switchback_index(const ExperimentIndex& experiment) const {
-    if (switchback_index_.empty()) return nullptr;
-    const auto it = switchback_index_.find(experiment.data->name);
-    return it == switchback_index_.end() ? nullptr : it->second.get();
+    // A unit experiment answers from its own data without a name lookup.
+    if (switchback_index_.empty() || !is_switchback(*experiment.data)) return nullptr;
+    ++switchback_lookups_;
+    const auto it = switchback_by_entry_.find(&experiment);
+    return it == switchback_by_entry_.end() ? nullptr : it->second;
+}
+
+std::map<const ExperimentIndex*, const SwitchbackIndex*> Context::switchback_entries(
+    const std::map<std::string, ExperimentIndex>& index,
+    const std::map<std::string, std::shared_ptr<SwitchbackIndex>, std::less<>>& switchback_index) {
+    std::map<const ExperimentIndex*, const SwitchbackIndex*> entries;
+    for (const auto& [name, switchback] : switchback_index) {
+        entries.emplace(&index.find(name)->second, switchback.get());
+    }
+    return entries;
 }
 
 void Context::retire_replaced_switchbacks() {
@@ -115,9 +133,10 @@ Assignment& Context::get_or_create_assignment(const std::string& experiment_name
 
 Assignment& Context::get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment,
                                               std::optional<int64_t>& now) {
-    if (experiment != nullptr && switchback_index(*experiment)) {
+    if (experiment == nullptr) return get_or_create_assignment(experiment_name, experiment);
+    if (const auto* switchback = switchback_index(*experiment)) {
         if (!now) now = internal::now_millis();
-        return switchback_assignment(experiment_name, *experiment, *now);
+        return switchback_assignment(experiment_name, *experiment, *switchback, *now);
     }
     return get_or_create_assignment(experiment_name, experiment);
 }
@@ -202,8 +221,8 @@ bool Context::audience_consulted(const internal::SwitchbackSlot& slot) {
 }
 
 Assignment& Context::switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
+                                           const SwitchbackIndex& switchback,
                                            int64_t now) {
-    const auto& switchback = *switchback_index(experiment);
     const auto& data = *experiment.data;
     const int64_t period = switchback.period(now);
 
@@ -266,11 +285,12 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
             }
             // audienceStrict decides the arm only where the unit mismatched the audience it was
             // resolved against (a rule winner never evaluates it), so a strictness edit keeps
-            // every other slot and its exposure. A strict mismatch records the arm a lenient
-            // definition would serve; when that is the same control, dropping strictness keeps it.
+            // every other slot and its exposure. A strict mismatch serves control, so the edit
+            // keeps the slot when the other definition serves control too: a lenient mismatch
+            // already on 0 made strict, or a strict mismatch whose recorded lenient arm is 0.
             const bool strictness_current =
                 data.audienceStrict == slot.audience_strict || !existing.audience_mismatch || !existing.eligible ||
-                slot.lenient_variant == existing.variant;
+                (slot.audience_strict ? slot.lenient_variant == existing.variant : existing.variant == 0);
             if (data.id == existing.id && data.iteration == existing.iteration &&
                 data.fullOnVariant == existing.full_on_variant && data.trafficSplit == existing.traffic_split &&
                 strictness_current && audience_current && rules_current &&
@@ -306,7 +326,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.overridden = true;
         assignment.variant = override_it->second;
     } else {
-        resolve_switchback(slot, experiment, period);
+        resolve_switchback(slot, experiment, switchback, period);
     }
 
     if (assignment.variant >= 0 && static_cast<size_t>(assignment.variant) < experiment.variables.size()) {
@@ -343,8 +363,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
 // The variant the same eligible slot serves when its audience is not strict: full-on, nothing
 // before the anchor, the traffic miss's control, a custom assignment, then the draw.
 int Context::lenient_switchback_variant(const SwitchbackSlot& slot, const ExperimentIndex& experiment,
-                                        int64_t period) {
-    const auto& switchback = *switchback_index(experiment);
+                                        const SwitchbackIndex& switchback, int64_t period) {
     const auto& data = *experiment.data;
     if (data.fullOnVariant != 0) return data.fullOnVariant;
     if (period == NO_SWITCHBACK_PERIOD) return 0;
@@ -355,8 +374,8 @@ int Context::lenient_switchback_variant(const SwitchbackSlot& slot, const Experi
     return assign_switchback(slot.serving.cluster_key, period, switchback.seed, switchback.arm_count);
 }
 
-void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& experiment, int64_t period) {
-    const auto& switchback = *switchback_index(experiment);
+void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& experiment,
+                                 const SwitchbackIndex& switchback, int64_t period) {
     const auto& data = *experiment.data;
     const auto& serving = slot.serving;
     auto& assignment = slot.assignment;
@@ -395,7 +414,7 @@ void Context::resolve_switchback(SwitchbackSlot& slot, const ExperimentIndex& ex
         // lenient definition would serve is kept, so a later strictness-only refresh that cannot
         // change the arm exposes nothing again.
         assignment.assigned = false;
-        slot.lenient_variant = lenient_switchback_variant(slot, experiment, period);
+        slot.lenient_variant = lenient_switchback_variant(slot, experiment, switchback, period);
         return;
     }
     if (data.fullOnVariant != 0) {

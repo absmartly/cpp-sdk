@@ -51,12 +51,15 @@
   for that period, before the exposure or a re-queued one, and the new value
   applies from the next period. Set cluster attributes before the first read.
 - A refresh that changes or removes the audience so that the unit's audience
-  result flips, or changes `audienceStrict` for an eligible unit that mismatches
-  the audience, re-resolves a cached switchback for the current period (java-sdk
-  keeps it until the period ends). This applies only where the audience
-  decided the arm: an unchanged override, a period won by a matching rule and
-  a unit that matches the audience keep their cached arm, and such an edit
-  exposes nothing again. The unit-experiment cache behaves as in 1.1.0.
+  result flips, or changes `audienceStrict` so that the arm of an eligible unit
+  that mismatches the audience changes, re-resolves a cached switchback for the
+  current period (java-sdk keeps it until the period ends). A strictness change
+  that leaves the arm on control (a mismatched unit already drawing control, a
+  traffic miss, before the anchor, or a custom assignment of control) keeps the
+  slot. This applies only where the audience decided the arm: an unchanged
+  override, a period won by a matching rule and a unit that matches the audience
+  keep their cached arm, and such an edit exposes nothing again. The
+  unit-experiment cache behaves as in 1.1.0.
 - 1.1.0 source keeps compiling: `ContextData` and `ExperimentData` keep their
   released structured-binding shapes (1 and 19 elements), `Assignment` and
   `ExperimentIndex` are unchanged from 1.1.0 (the switchback state lives inside
@@ -82,6 +85,13 @@
   experiments from `nlohmann::json` to `ContextData` takes 77.4 instead of 66.1
   us (about 3.5 us for the larger model, the rest for the two key lookups that
   skip the switchback fields of an ordinary experiment).
+  With a switchback in the same payload, unit-experiment reads are unchanged too
+  (their code is instruction-identical; 50 unit experiments plus one switchback,
+  median of 11 runs: cached `treatment()` 53.1 vs 51.3 ns, `peek()` 50.4 vs 51.7
+  ns, within code placement). A cached switchback read costs about 5 ns more
+  than in the 1.2.0 development branch (82.6 vs 77.1 ns) because its metadata
+  now lives inside `Context`, which keeps `Assignment` and `ExperimentIndex` at
+  their 1.1.0 layout.
 
 ## 1.1.0 (2026-12-01)
 
