@@ -66,18 +66,18 @@ find_package(absmartly-sdk 1.0 REQUIRED)
 target_link_libraries(your_target PRIVATE absmartly::absmartly-sdk)
 ```
 
-The package's version check (`SameMajorVersion`) selects a package with the
-same major version; it is not a binary-compatibility guarantee. Public types
-such as `ContextData`, `ExperimentData` and `Context` gain fields in 1.1.0 and 1.2.0.
+The package's version check (`SameMajorVersion`) selects a package with the same
+major version; it is not a binary-compatibility guarantee. Public types such as
+`ContextData`, `ExperimentData` and `Context` gain fields in 1.1.0 and 1.2.0.
 Existing positional initializers remain valid, and `ContextData` and
 `ExperimentData` keep their 1.0.0 structured-binding shapes (`auto&
 [experiments] = data`, and the 19 released `ExperimentData` members), and
 `Assignment` and `ExperimentIndex` are unchanged from 1.1.0 (a type derived from
 `ExperimentData` binds every member, so its binding lists the new switchback
-fields too); access
-the new holdout and switchback fields by name. The binary layout changes, so rebuild
-your application and every library that includes the SDK headers against the
-SDK version you link. Do not mix objects compiled against different SDK versions.
+fields too); access the new holdout and switchback fields by name. The binary
+layout changes, so rebuild your application and every library that includes the
+SDK headers against the SDK version you link. Do not mix objects compiled
+against different SDK versions.
 
 ## Getting Started
 
@@ -547,25 +547,26 @@ fields); there is nothing to call.
   Shared variable keys): the first candidate the unit is in wins, and if its
   arm omits the key the default is returned.
 - An experiment's exposure is queued once per period, under the serving unit,
-  stamped with the time that chose the period. A change that re-queues it in
-  the same period queues another exposure (for example, a change to the
-  audience result, a matching rule, a custom assignment or full-on). A rule,
-  custom assignment or full-on change can give a different arm; a non-strict
-  audience change alone keeps the cached arm. The cluster is read once per period, at the first read (`peek()`
-  included). **Changing a cluster attribute mid-period is
+  stamped with the time that chose the period. A change that re-queues it in the
+  same period queues another exposure (for example, a change to the audience
+  result, a matching rule, a custom assignment or full-on). A rule, custom
+  assignment or full-on change can give a different arm; a non-strict audience
+  change alone keeps the cached arm. The cluster is read once per period, at the
+  first read (`peek()` included). **Changing a cluster attribute mid-period is
   not supported:** the arm cached at that first read stays for the rest of the
   period, whether the change comes before the exposure or before a re-queued
-  one, and the new value takes effect in the next period. Set cluster
-  attributes before the first read of a period. Where the audience decided the
-  arm, a refresh that edits the audience so the unit's audience result flips,
-  or changes `audienceStrict` so that an eligible mismatched unit's arm changes,
+  one, and the new value takes effect in the next period. Set cluster attributes
+  before the first read of a period. Where the audience decided the arm, a
+  refresh that edits the audience so the unit's audience result flips, or
+  changes `audienceStrict` so that an eligible mismatched unit's arm changes,
   re-resolves the current period; any other audience or `audienceStrict` edit
   keeps the cached arm and exposes nothing again. An unchanged override and a
   period won by a matching rule keep their arm. A refresh that changes the
   experiment id or iteration, the cluster map, the allowed values, the grid or
-  the design starts over, an exposed override included; changes to the burn-in, burn-out, carryover and estimand fields
-  do not. The exposure and publish payloads carry no new fields, and attributes
-  are still published with their timestamps.
+  the design starts over, an exposed override included; changes to the burn-in,
+  burn-out, carryover and estimand fields do not. The exposure and publish
+  payloads carry no new fields, and attributes are still published with their
+  timestamps.
 - `assign_switchback()` and `switchback_permutation()`
   (`absmartly/switchback.h`) expose the platform's draw.
 
