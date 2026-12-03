@@ -2201,15 +2201,19 @@ std::atomic<long> allocations_until_failure{0};
 void fail_one_allocation() {
     if (allocations_until_failure > 0 && --allocations_until_failure == 0) throw std::bad_alloc();
 }
-// Only a slot map node is this large: once the staged slot's node is allocated, fails the next
-// allocation of any size, the first one the install could make after dropping the cached slot.
+// Only a slot map node is this large. Fails the nth slot node requested, or (nth 0) the first
+// allocation of any size after the staged slot's node, where the cached slot is dropped.
+int slot_nodes_until_failure = 0;
 bool slot_node_allocated = false;
-void fail_after_slot_node(std::size_t size) {
-    if (slot_node_allocated) {
+void fail_slot_node_allocation(std::size_t size) {
+    const bool slot_node = size >= sizeof(internal::SwitchbackSlot);
+    const bool fail =
+        slot_nodes_until_failure == 0 ? slot_node_allocated : slot_node && --slot_nodes_until_failure == 0;
+    slot_node_allocated = slot_node_allocated || slot_node;
+    if (fail) {
         sized_allocation_observer = nullptr;
         throw std::bad_alloc();
     }
-    slot_node_allocated = size >= sizeof(internal::SwitchbackSlot);
 }
 }
 
@@ -2246,23 +2250,27 @@ TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the pe
     }
     REQUIRE_FALSE(failed);
 
-    // The allocation right after the slot's node, wherever the install would make one.
-    ClockScope clock(ANCHOR - 10);
-    auto context = create(data_of({strict}));
-    REQUIRE(context->treatment("exp_sb") == 0);
-    context->refresh(data_of({lenient}));
-    REQUIRE(context->treatment("exp_sb") == 0);
-    context->refresh(data_of({strict}));
-    slot_node_allocated = false;
-    sized_allocation_observer = &fail_after_slot_node;
-    try {
-        context->peek("exp_sb");
-    } catch (const std::bad_alloc&) {
+    // Each slot node the rebuild requests, then the allocation right after the first one.
+    for (int nth : {1, 2, 3, 0}) {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({strict}));
+        slot_nodes_until_failure = nth;
+        slot_node_allocated = false;
+        sized_allocation_observer = &fail_slot_node_allocation;
+        try {
+            context->peek("exp_sb");
+        } catch (const std::bad_alloc&) {
+        }
+        sized_allocation_observer = nullptr;
+        INFO("slot node " << nth);
+        REQUIRE(slot_node_allocated);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 1);
     }
-    sized_allocation_observer = nullptr;
-    REQUIRE(slot_node_allocated);
-    REQUIRE(context->treatment("exp_sb") == 0);
-    REQUIRE(context->pending() == 1);
 }
 
 TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {
