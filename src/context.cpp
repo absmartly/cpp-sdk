@@ -350,8 +350,7 @@ std::pair<const std::string*, Assignment*> Context::variable_assignment(const st
         }
     }
 
-    // Only a unit experiment is held out, so the fallback is stamped when queued.
-    now.reset();
+    // A held-out fallback queues only its holdouts' exposures, never its own.
     return suppressed_fallback;
 }
 

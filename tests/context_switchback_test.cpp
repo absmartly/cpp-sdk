@@ -1227,6 +1227,26 @@ TEST_CASE("Switchback: an exposure is stamped with the reading that chose its pe
         REQUIRE(context->variable_value("sb.arm", -1) == EXPECTED_2_ARMS[0]);
         REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", EXPECTED_2_ARMS[0], ANCHOR + HOUR - 1)}));
     }
+    SECTION("variable value, after a unit candidate queued its holdout's exposure") {
+        // The walk reads the clock at the first (losing) switchback; the unit candidate then
+        // queues its holdout's exposure at a later reading, and the winning switchback is still
+        // stamped with the walk's.
+        auto first = switchback(1, "exp_sb_first", 2, HOUR);
+        first.audience = STRICT_GOLD_AUDIENCE;
+        first.audienceStrict = true;
+        auto unit = as_unit(switchback(2, "exp_unit", 2, HOUR));
+        unit.audience = STRICT_GOLD_AUDIENCE;
+        unit.audienceStrict = true;
+        unit.holdoutIds = {11};
+        auto context = create(data_of({first, unit, switchback(3, "exp_sb", 2, HOUR)}, {holdout({0.0, 1.0})}));
+        TestClock::now = ANCHOR + HOUR;
+        TestClock::next_read = ANCHOR + HOUR - 1;
+        const int arm = context->variable_value("sb.arm", -1).get<int>();
+        const auto exposures = published(*context);
+        REQUIRE(exposures.size() == 2);
+        REQUIRE(exposures[0]["exposedAt"] == ANCHOR + HOUR);
+        REQUIRE(exposures[1] == store_exposure(3, "exp_sb", arm, ANCHOR + HOUR - 1));
+    }
     SECTION("after a peek, the exposing call's reading") {
         auto context = create(data_of({switchback(2, HOUR)}));
         TestClock::now = ANCHOR + 10;
@@ -2022,6 +2042,35 @@ TEST_CASE("Switchback: an unchanged audience after a refresh is not evaluated ag
     const long edited_after_write = read_allocations();
     INFO("edited after a write " << edited_after_write);
     REQUIRE(edited_after_write < 2 * edited - identical);
+    REQUIRE(context->pending() == 1);
+}
+
+TEST_CASE("Switchback: an audienceStrict-only refresh does not evaluate a matched unit's audience again",
+          "[switchback][context][audience][cost]") {
+    ClockScope clock(ANCHOR + HOUR + 5);
+    std::string filter = R"({"filter":[)";
+    for (int i = 0; i < 32; ++i) filter += std::string(i ? "," : "") + R"({"eq":[{"var":"tier"},{"value":"gold"}]})";
+    filter += "]}";
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = filter;
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    auto context = create(data_of({lenient}));
+    context->set_attribute("tier", "gold");
+    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+    const auto read_allocations = [&] {
+        audience_allocations = 0;
+        allocation_observer = &count_audience_allocation;
+        const int variant = context->treatment("exp_sb");
+        allocation_observer = nullptr;
+        REQUIRE(variant == EXPECTED_2_ARMS[1]);
+        return audience_allocations.load();
+    };
+    // A matched unit's arm does not depend on strictness: the slot is kept, not re-resolved.
+    context->refresh(data_of({strict}));
+    REQUIRE(read_allocations() <= 1);
+    context->refresh(data_of({lenient}));
+    REQUIRE(read_allocations() <= 1);
     REQUIRE(context->pending() == 1);
 }
 
