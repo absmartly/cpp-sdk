@@ -2205,6 +2205,7 @@ void fail_one_allocation() {
 // allocation of any size after the staged slot's node, where the cached slot is dropped.
 int slot_nodes_until_failure = 0;
 bool slot_node_allocated = false;
+bool fault_injected = false;
 void fail_slot_node_allocation(std::size_t size) {
     const bool slot_node = size >= sizeof(internal::SwitchbackSlot);
     const bool fail =
@@ -2212,6 +2213,7 @@ void fail_slot_node_allocation(std::size_t size) {
     slot_node_allocated = slot_node_allocated || slot_node;
     if (fail) {
         sized_allocation_observer = nullptr;
+        fault_injected = true;
         throw std::bad_alloc();
     }
 }
@@ -2250,7 +2252,9 @@ TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the pe
     }
     REQUIRE_FALSE(failed);
 
-    // Each slot node the rebuild requests, then the allocation right after the first one.
+    // The sweep targets the slot nodes the install can request on this toolchain; it is not
+    // exhaustive, but at least one injected fault must reach the rebuild and be retried.
+    int injected = 0;
     for (int nth : {1, 2, 3, 0}) {
         ClockScope clock(ANCHOR - 10);
         auto context = create(data_of({strict}));
@@ -2260,17 +2264,23 @@ TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the pe
         context->refresh(data_of({strict}));
         slot_nodes_until_failure = nth;
         slot_node_allocated = false;
+        fault_injected = false;
         sized_allocation_observer = &fail_slot_node_allocation;
+        bool threw = false;
         try {
             context->peek("exp_sb");
         } catch (const std::bad_alloc&) {
+            threw = true;
         }
         sized_allocation_observer = nullptr;
         INFO("slot node " << nth);
         REQUIRE(slot_node_allocated);
+        REQUIRE(threw == fault_injected);
+        injected += fault_injected ? 1 : 0;
         REQUIRE(context->treatment("exp_sb") == 0);
         REQUIRE(context->pending() == 1);
     }
+    REQUIRE(injected > 0);
 }
 
 TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {

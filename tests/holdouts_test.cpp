@@ -22,7 +22,6 @@ static std::atomic<long> g_fail_after{0};
 
 // Test-only observation of work performed during a value copy (never used by production code).
 void (*allocation_observer)() = nullptr;
-// The same, given the size requested.
 void (*sized_allocation_observer)(std::size_t) = nullptr;
 
 void* operator new(std::size_t size) {
