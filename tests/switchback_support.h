@@ -121,10 +121,12 @@ struct ContextTestAccess {
     static std::optional<Resolution> switchback(Context& context, const std::string& name) {
         if (!context.switchbacks_) return std::nullopt;
         const auto index = context.index_.find(name);
-        if (index == context.index_.end() || !index->second.switchback) return std::nullopt;
+        if (index == context.index_.end()) return std::nullopt;
+        const auto* switchback = context.switchback_index(index->second);
+        if (!switchback) return std::nullopt;
         const auto epoch = context.switchbacks_->epochs.find(name);
         if (epoch == context.switchbacks_->epochs.end()) return std::nullopt;
-        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
+        const auto slot = epoch->second.slots.find(switchback->period(internal::now_millis()));
         if (slot == epoch->second.slots.end()) return std::nullopt;
         const auto& a = slot->second.assignment;
         return Resolution{a.unit_type, a.assigned, a.eligible, a.full_on, a.rule_override, slot->second.silent,
@@ -144,10 +146,11 @@ struct ContextTestAccess {
         REQUIRE(context.switchbacks_);
         const auto index = context.index_.find(name);
         REQUIRE(index != context.index_.end());
-        REQUIRE(index->second.switchback);
+        const auto* switchback = context.switchback_index(index->second);
+        REQUIRE(switchback);
         const auto epoch = context.switchbacks_->epochs.find(name);
         REQUIRE(epoch != context.switchbacks_->epochs.end());
-        const auto slot = epoch->second.slots.find(index->second.switchback->period(internal::now_millis()));
+        const auto slot = epoch->second.slots.find(switchback->period(internal::now_millis()));
         REQUIRE(slot != epoch->second.slots.end());
         return slot->second;
     }

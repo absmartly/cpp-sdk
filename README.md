@@ -72,7 +72,9 @@ such as `ContextData`, `ExperimentData` and `Context` gain fields in 1.1.0 and 1
 Existing positional initializers remain valid, and `ContextData` and
 `ExperimentData` keep their 1.0.0 structured-binding shapes (`auto&
 [experiments] = data`, and the 19 released `ExperimentData` members), and
-`Assignment` and `ExperimentIndex` keep their 1.1.0 shapes (22 and 4 members); access
+`Assignment` and `ExperimentIndex` are unchanged from 1.1.0 (a type derived from
+`ExperimentData` binds every member, so its binding lists the new switchback
+fields too); access
 the new holdout and switchback fields by name. The binary layout changes, so rebuild
 your application and every library that includes the SDK headers against the
 SDK version you link. Do not mix objects compiled against different SDK versions.

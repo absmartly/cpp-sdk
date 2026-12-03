@@ -83,8 +83,6 @@ struct Assignment {
     // The holdouts covering the experiment when this was resolved, in id order;
     // null when there are none. Exposures fire from these, never re-resolved.
     std::shared_ptr<const std::vector<HoldoutPin>> holdouts;
-    // Appended after the released aggregate fields to preserve positional initializers.
-    bool switchback = false;
 };
 
 struct ExperimentIndex {
@@ -93,99 +91,7 @@ struct ExperimentIndex {
     // data->assignmentRules parsed once; null when there are none or they are invalid.
     nlohmann::json assignment_rules;
     std::vector<const HoldoutData*> holdouts; // Sorted by id, unique; non-owning, like data.
-    // Switchback metadata is computed once per data load, preserving cluster order.
-    std::shared_ptr<internal::SwitchbackIndex> switchback{};
 };
-
-namespace detail {
-// The 22 members Assignment had in 1.1.0, in order, for its structured bindings.
-template <std::size_t I, typename V>
-decltype(auto) assignment_member(V& v) noexcept {
-    static_assert(I < 22, "Assignment has 22 structured-binding elements");
-    if constexpr (I == 0) {
-        return (v.id);
-    } else if constexpr (I == 1) {
-        return (v.iteration);
-    } else if constexpr (I == 2) {
-        return (v.full_on_variant);
-    } else if constexpr (I == 3) {
-        return (v.unit_type);
-    } else if constexpr (I == 4) {
-        return (v.variant);
-    } else if constexpr (I == 5) {
-        return (v.assigned);
-    } else if constexpr (I == 6) {
-        return (v.eligible);
-    } else if constexpr (I == 7) {
-        return (v.overridden);
-    } else if constexpr (I == 8) {
-        return (v.full_on);
-    } else if constexpr (I == 9) {
-        return (v.custom);
-    } else if constexpr (I == 10) {
-        return (v.audience_mismatch);
-    } else if constexpr (I == 11) {
-        return (v.rule_override);
-    } else if constexpr (I == 12) {
-        return (v.rule_missing_unit);
-    } else if constexpr (I == 13) {
-        return (v.rule_key);
-    } else if constexpr (I == 14) {
-        return (v.rule_data_seq);
-    } else if constexpr (I == 15) {
-        return (v.exposed);
-    } else if constexpr (I == 16) {
-        return (v.traffic_split);
-    } else if constexpr (I == 17) {
-        return (v.variables);
-    } else if constexpr (I == 18) {
-        return (v.has_variables);
-    } else if constexpr (I == 19) {
-        return (v.attrs_seq);
-    } else if constexpr (I == 20) {
-        return (v.suppressed);
-    } else if constexpr (I == 21) {
-        return (v.holdouts);
-    }
-}
-} // namespace detail
-
-// Keep the 22-element structured-binding shape published in 1.1.0; later members are reached by name.
-template <std::size_t I>
-decltype(auto) get(Assignment& v) noexcept { return detail::assignment_member<I>(v); }
-template <std::size_t I>
-decltype(auto) get(const Assignment& v) noexcept { return detail::assignment_member<I>(v); }
-template <std::size_t I>
-decltype(auto) get(Assignment&& v) noexcept { return std::move(detail::assignment_member<I>(v)); }
-template <std::size_t I>
-decltype(auto) get(const Assignment&& v) noexcept { return std::move(detail::assignment_member<I>(v)); }
-
-namespace detail {
-// The 4 members ExperimentIndex had in 1.1.0, in order, for its structured bindings.
-template <std::size_t I, typename V>
-decltype(auto) experiment_index_member(V& v) noexcept {
-    static_assert(I < 4, "ExperimentIndex has 4 structured-binding elements");
-    if constexpr (I == 0) {
-        return (v.data);
-    } else if constexpr (I == 1) {
-        return (v.variables);
-    } else if constexpr (I == 2) {
-        return (v.assignment_rules);
-    } else if constexpr (I == 3) {
-        return (v.holdouts);
-    }
-}
-} // namespace detail
-
-// Keep the 4-element structured-binding shape published in 1.1.0; later members are reached by name.
-template <std::size_t I>
-decltype(auto) get(ExperimentIndex& v) noexcept { return detail::experiment_index_member<I>(v); }
-template <std::size_t I>
-decltype(auto) get(const ExperimentIndex& v) noexcept { return detail::experiment_index_member<I>(v); }
-template <std::size_t I>
-decltype(auto) get(ExperimentIndex&& v) noexcept { return std::move(detail::experiment_index_member<I>(v)); }
-template <std::size_t I>
-decltype(auto) get(const ExperimentIndex&& v) noexcept { return std::move(detail::experiment_index_member<I>(v)); }
 
 struct RuleResolution {
     int variant = 0;
@@ -360,18 +266,22 @@ private:
     Assignment& switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
                                       int64_t now);
     void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment, int64_t period);
+    int lenient_switchback_variant(const internal::SwitchbackSlot& slot, const ExperimentIndex& experiment,
+                                   int64_t period);
     bool audience_mismatch_for(const ExperimentData& data);
     bool audience_mismatch_for(const std::string& audience) const;
     bool audience_still_matches(const std::string& audience, const Assignment& assignment) const;
     static bool audience_consulted(const internal::SwitchbackSlot& slot);
-    static int64_t exposure_time(const Assignment& assignment, const std::optional<int64_t>& now);
+    int64_t exposure_time(const Assignment& assignment, const std::optional<int64_t>& now) const;
+    const internal::SwitchbackIndex* switchback_index(const ExperimentIndex& experiment) const;
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment,
                                     int64_t exposed_at);
     std::optional<RuleResolution> resolve_rule(const ExperimentIndex& experiment, const std::string& unit_type,
                                                bool unit_pinned_missing);
     // Gives a new index's switchbacks their generations; touches nothing installed, so a later
     // failure before the index is installed leaves the context as it was.
-    void index_switchbacks(std::map<std::string, ExperimentIndex>& index);
+    std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>>
+    index_switchbacks(const std::map<std::string, ExperimentIndex>& index);
     // Once the new index is installed: drops what a switchback replaced or what was removed.
     void retire_replaced_switchbacks();
     void invalidate_absent_switchbacks();
@@ -380,24 +290,12 @@ private:
 
     // Null until the first data load that has a switchback.
     std::shared_ptr<internal::SwitchbackState> switchbacks_;
+    // Switchback metadata for index_, keyed by experiment name. Kept outside released public
+    // aggregates so their member layout and structured-binding shape stay as in 1.1.0.
+    std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>> switchback_index_;
     // treatment() and variable_value() calls in progress, re-entrant ones included.
     int call_depth_ = 0;
 
 };
 
 } // namespace absmartly
-
-namespace std {
-template <>
-struct tuple_size<absmartly::Assignment> : integral_constant<size_t, 22> {};
-template <size_t I>
-struct tuple_element<I, absmartly::Assignment> {
-    using type = remove_reference_t<decltype(absmartly::get<I>(declval<absmartly::Assignment&>()))>;
-};
-template <>
-struct tuple_size<absmartly::ExperimentIndex> : integral_constant<size_t, 4> {};
-template <size_t I>
-struct tuple_element<I, absmartly::ExperimentIndex> {
-    using type = remove_reference_t<decltype(absmartly::get<I>(declval<absmartly::ExperimentIndex&>()))>;
-};
-} // namespace std

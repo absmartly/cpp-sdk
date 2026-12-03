@@ -630,6 +630,62 @@ TEST_CASE("Switchback: an audienceStrict-only refresh keeps an ineligible arm-0 
     }
 }
 
+TEST_CASE("Switchback: a strict-to-lenient refresh keeps a strict mismatch whose lenient arm is the same",
+          "[switchback][context][audience][refresh]") {
+    auto lenient = switchback(2, HOUR);
+    lenient.audience = STRICT_GOLD_AUDIENCE;
+    auto strict = lenient;
+    strict.audienceStrict = true;
+    SECTION("traffic miss: lenient also serves control") {
+        ClockScope clock(ANCHOR + HOUR + 5);
+        lenient.trafficSplit = strict.trafficSplit = {1.0, 0.0};
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        for (const auto& edited : {lenient, strict, lenient}) {
+            context->refresh(data_of({edited}));
+            TestClock::now += 1;
+            REQUIRE(context->treatment("exp_sb") == 0);
+        }
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR + HOUR + 5, STRICT_MISMATCH)}));
+    }
+    SECTION("before the anchor: lenient serves silent control") {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({strict}));
+        // A custom assignment would win a period's draw, but before the anchor nothing is drawn.
+        context->set_custom_assignment("exp_sb", 1);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        TestClock::now = ANCHOR - 5;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        const auto kept = ContextTestAccess::switchback(*context, "exp_sb");
+        REQUIRE(kept.has_value());
+        REQUIRE_FALSE(kept->silent);
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR - 10, STRICT_MISMATCH)}));
+    }
+    SECTION("full-on control: lenient is still arm 0 only when full-on is 0") {
+        // Period 0 draws 0, so the lenient arm equals the strict control and nothing re-exposes.
+        ClockScope clock(ANCHOR + 5);
+        REQUIRE(EXPECTED_2_ARMS[0] == 0);
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        TestClock::now += 1;
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 1);
+    }
+    SECTION("a lenient arm that differs re-resolves") {
+        // Period 1 draws 1: dropping strictness changes the arm, so the slot is re-resolved.
+        ClockScope clock(ANCHOR + HOUR + 5);
+        REQUIRE(EXPECTED_2_ARMS[1] == 1);
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        TestClock::now += 2;
+        REQUIRE(context->treatment("exp_sb") == 1);
+        REQUIRE(context->pending() == 2);
+    }
+}
+
 TEST_CASE("Switchback: a refresh that changes or removes a strict audience re-resolves the cached slot",
           "[switchback][context][audience][refresh]") {
     ClockScope clock(ANCHOR + HOUR + 5);
@@ -1744,7 +1800,6 @@ TEST_CASE("Switchback: the released Assignment positional initializer still bind
     Assignment assignment{1, 2, 0, "store_id", 1, true, true, false, false, false, false,
                           false, false, "", 0, false, {0, 1}, {}, false, 0, false, pins};
     REQUIRE(assignment.holdouts == pins);
-    REQUIRE_FALSE(assignment.switchback);
 }
 
 namespace {

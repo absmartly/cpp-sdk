@@ -57,18 +57,18 @@
   decided the arm: an unchanged override, a period won by a matching rule and
   a unit that matches the audience keep their cached arm, and such an edit
   exposes nothing again. The unit-experiment cache behaves as in 1.1.0.
-- 1.1.0 source keeps compiling: `ContextData`, `ExperimentData`, `Assignment`
-  and `ExperimentIndex` keep their released structured-binding shapes (1, 19, 22
-  and 4 elements), `Assignment` positional initializers still bind every
-  released member in order, and braced `from_json({...}, model)` calls still
-  select the `nlohmann::json` overload (the `ordered_json` decoders are
-  constrained templates). Reach the switchback fields by name. As in 1.1.0, a
-  type derived from one of these structs without adding members has no such
-  shape: a structured binding of it binds every member, so it gains a name per
-  new field (a derived type that adds members cannot be bound at all). The new
-  fields grow `ExperimentData` (384 to 608 bytes with GCC 15.2) and the
-  `Context` layout; rebuild everything that includes the SDK headers when
-  upgrading.
+- 1.1.0 source keeps compiling: `ContextData` and `ExperimentData` keep their
+  released structured-binding shapes (1 and 19 elements), `Assignment` and
+  `ExperimentIndex` are unchanged from 1.1.0 (the switchback state lives inside
+  `Context`), positional initializers still bind every released member in order,
+  and braced `from_json({...}, model)` calls still select the `nlohmann::json`
+  overload (the `ordered_json` decoders are constrained templates). Reach the
+  switchback fields by name. As in 1.1.0, a type derived from `ExperimentData`
+  has no such shape: a structured binding of it binds every member, so it must
+  now list the 10 new switchback fields too (31 names instead of 21); code using
+  `ExperimentData` itself keeps its 19-element shape. The new fields grow
+  `ExperimentData` (384 to 608 bytes with GCC 15.2) and the `Context` layout;
+  rebuild everything that includes the SDK headers when upgrading.
 - Without a switchback in the payload, reads take the 1.1.0 code path; the only
   addition on a cached read is one null check. Measured with GCC 15.2 on
   aarch64, Release, 50 experiments, median of 9 interleaved runs (1.1.0 vs

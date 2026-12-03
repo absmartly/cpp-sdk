@@ -8,8 +8,6 @@
 
 namespace {
 
-static_assert(std::tuple_size_v<absmartly::Assignment> == 22);
-static_assert(std::tuple_size_v<absmartly::ExperimentIndex> == 4);
 static_assert(std::tuple_size_v<absmartly::ExperimentData> == 19);
 static_assert(std::tuple_size_v<absmartly::ContextData> == 1);
 
@@ -45,6 +43,30 @@ static_assert(std::tuple_size_v<absmartly::ContextData> == 1);
     auto& [data, variables, assignment_rules, holdouts] = x;
     const auto& [cdata, cvariables, crules, choldouts] = std::as_const(x);
     return !data && &holdouts == &x.holdouts && &choldouts == &x.holdouts && &variables == &x.variables;
+}
+
+// A consumer's type derived from a released aggregate decomposes into every member, base first.
+// The SDK may not grow any aggregate a 1.1.0 consumer could derive from and bind.
+struct DerivedAssignment : absmartly::Assignment {};
+struct DerivedExperimentIndex : absmartly::ExperimentIndex {};
+struct DerivedContextData : absmartly::ContextData {};
+// Owner decision (2026-12-03): a type derived from ExperimentData binds its released 21 members
+// plus the 10 switchback fields, in declaration order (documented in the 1.2.0 CHANGELOG).
+struct DerivedExperimentData : absmartly::ExperimentData {};
+
+[[maybe_unused]] bool released_derived_bindings() {
+    DerivedAssignment a;
+    auto& [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21] = a;
+    DerivedExperimentIndex x;
+    auto& [x0, x1, x2, x3] = x;
+    DerivedContextData c;
+    auto& [c0, c1] = c;
+    DerivedExperimentData e;
+    auto& [e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15, e16, e17, e18, e19, e20,
+           randomization_type, clusters, cluster_values, start_at, period_ms, carryover, burn_in, burn_out,
+           design_type, estimand] = e;
+    return &b21 == &a.holdouts && &x3 == &x.holdouts && &c1 == &c.holdouts && &e20 == &e.holdoutType &&
+           &randomization_type == &e.randomizationType && &estimand == &e.switchbackEstimand;
 }
 
 [[maybe_unused]] bool released_braced_from_json() {
