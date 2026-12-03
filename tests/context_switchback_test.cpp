@@ -645,6 +645,17 @@ TEST_CASE("Switchback: an audienceStrict-only refresh does not re-expose an inel
         REQUIRE(context->treatment("exp_sb") == 0);
         REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR - 5, STRICT_MISMATCH)}));
     }
+    SECTION("before the anchor: a recorded mismatch stays recorded through a silent lenient slot") {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        for (const auto& edited : {lenient, strict, lenient, strict}) {
+            context->refresh(data_of({edited}));
+            TestClock::now += 1;
+            REQUIRE(context->treatment("exp_sb") == 0);
+        }
+        REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR - 10, STRICT_MISMATCH)}));
+    }
 }
 
 TEST_CASE("Switchback: a same-arm strictness refresh picks a shared key's winner under the new definition",
@@ -1323,19 +1334,36 @@ TEST_CASE("Switchback: a clock rewind re-exposes an evicted period at most once"
 
 TEST_CASE("Switchback: the slot before the anchor does not count against period retention",
           "[switchback][context][cache]") {
-    ClockScope clock(ANCHOR - 10);
-    auto context = create(data_of({switchback(2, HOUR)}));
-    REQUIRE(context->treatment("exp_sb") == 0);
-    REQUIRE(context->pending() == 0);
-    TestClock::now = ANCHOR + 5;
-    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
-    TestClock::now = ANCHOR + HOUR + 5;
-    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
-    REQUIRE(context->pending() == 2);
-    // Periods 0 and 1 are both retained next to the pre-anchor slot, so a rewind exposes nothing.
-    TestClock::now = ANCHOR + 6;
-    REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
-    REQUIRE(context->pending() == 2);
+    SECTION("periods 0 and 1 are both kept") {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({switchback(2, HOUR)}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 0);
+        TestClock::now = ANCHOR + 5;
+        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
+        TestClock::now = ANCHOR + HOUR + 5;
+        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[1]);
+        REQUIRE(context->pending() == 2);
+        REQUIRE(ContextTestAccess::switchback_slots(*context) == 3);
+        TestClock::now = ANCHOR + 6;
+        REQUIRE(context->treatment("exp_sb") == EXPECTED_2_ARMS[0]);
+        REQUIRE(context->pending() == 2);
+    }
+    SECTION("the pre-anchor slot itself is kept") {
+        // A strict mismatch before the anchor is recorded, so evicting its slot would record it
+        // again on a rewind.
+        ClockScope clock(ANCHOR - 10);
+        auto strict = switchback(2, HOUR);
+        strict.audience = STRICT_GOLD_AUDIENCE;
+        strict.audienceStrict = true;
+        auto context = create(data_of({strict}));
+        for (const int64_t at : {ANCHOR - 10, ANCHOR + 5, ANCHOR + HOUR + 5, ANCHOR - 5}) {
+            TestClock::now = at;
+            REQUIRE(context->treatment("exp_sb") == 0);
+        }
+        REQUIRE(context->pending() == 3);
+        REQUIRE(ContextTestAccess::switchback_slots(*context) == 3);
+    }
 }
 
 TEST_CASE("Switchback: an override is re-resolved when the grid changes", "[switchback][context][refresh]") {

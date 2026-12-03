@@ -41,6 +41,9 @@ struct SwitchbackSlot {
     // Nothing is recorded for it: no linked unit, an ineligible cluster, or no draw. Such a slot
     // is created already exposed.
     bool silent = false;
+    // The arm an earlier slot of this period recorded, kept across strictness-only rebuilds (a
+    // silent one included) so a flip back to the same arm records nothing again.
+    std::optional<int> recorded_variant;
 };
 
 struct SwitchbackState {

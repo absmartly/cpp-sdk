@@ -236,7 +236,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         custom_it != cassignments_.end() ? std::optional<int>(custom_it->second) : std::nullopt;
     const auto override_it = overrides_.find(experiment_name);
 
-    // An arm already recorded for this slot, kept when only audienceStrict changed: the slot is
+    // The arm already recorded in this period, kept when only audienceStrict changed: the slot is
     // re-resolved so its decision follows the new definition, but the same arm is not exposed again.
     std::optional<int> recorded_variant;
     auto cached = slots.find(period);
@@ -293,8 +293,9 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                     existing.attrs_seq = attrs_seq_;
                     return existing;
                 }
-                // A silent slot recorded nothing, so the new decision may record its first exposure.
-                if (existing.exposed && !slot.silent) recorded_variant = existing.variant;
+                // A silent slot recorded nothing itself, but keeps what an earlier slot recorded.
+                recorded_variant = existing.exposed && !slot.silent ? std::optional<int>(existing.variant)
+                                                                     : slot.recorded_variant;
             }
         }
     }
@@ -332,6 +333,7 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.has_variables = true;
     }
     assignment.exposed = slot.silent || recorded_variant == assignment.variant;
+    slot.recorded_variant = recorded_variant;
 
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);
