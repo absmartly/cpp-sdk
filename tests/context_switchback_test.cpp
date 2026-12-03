@@ -2201,9 +2201,10 @@ std::atomic<long> allocations_until_failure{0};
 void fail_one_allocation() {
     if (allocations_until_failure > 0 && --allocations_until_failure == 0) throw std::bad_alloc();
 }
-// Only a slot map node is this large: fails the first one requested.
+// Only a slot map node is this large: fails the nth one requested.
+std::atomic<int> slot_nodes_until_failure{0};
 void fail_slot_node_allocation(std::size_t size) {
-    if (size >= sizeof(internal::SwitchbackSlot)) {
+    if (size >= sizeof(internal::SwitchbackSlot) && --slot_nodes_until_failure == 0) {
         sized_allocation_observer = nullptr;
         throw std::bad_alloc();
     }
@@ -2243,17 +2244,29 @@ TEST_CASE("Switchback: a strictness rebuild that runs out of memory keeps the pe
     }
     REQUIRE_FALSE(failed);
 
-    ClockScope clock(ANCHOR - 10);
-    auto context = create(data_of({strict}));
-    REQUIRE(context->treatment("exp_sb") == 0);
-    context->refresh(data_of({lenient}));
-    REQUIRE(context->treatment("exp_sb") == 0);
-    context->refresh(data_of({strict}));
-    sized_allocation_observer = &fail_slot_node_allocation;
-    REQUIRE_THROWS_AS(context->peek("exp_sb"), std::bad_alloc);
-    sized_allocation_observer = nullptr;
-    REQUIRE(context->treatment("exp_sb") == 0);
-    REQUIRE(context->pending() == 1);
+    // Every slot node the rebuild requests, wherever it falls relative to the cached slot's drop.
+    failed = true;
+    for (int nth = 1; failed && nth < 10; ++nth) {
+        ClockScope clock(ANCHOR - 10);
+        auto context = create(data_of({strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        context->refresh(data_of({strict}));
+        failed = false;
+        slot_nodes_until_failure = nth;
+        sized_allocation_observer = &fail_slot_node_allocation;
+        try {
+            context->peek("exp_sb");
+        } catch (const std::bad_alloc&) {
+            failed = true;
+        }
+        sized_allocation_observer = nullptr;
+        INFO("slot node " << nth);
+        REQUIRE(context->treatment("exp_sb") == 0);
+        REQUIRE(context->pending() == 1);
+    }
+    REQUIRE_FALSE(failed);
 }
 
 TEST_CASE("Switchback: traffic and split rules use the reference scale at a bucket boundary", "[switchback][context][traffic]") {
