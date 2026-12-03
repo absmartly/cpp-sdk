@@ -657,6 +657,8 @@ TEST_CASE("Switchback: an audienceStrict-only refresh does not re-expose an inel
             REQUIRE(context->treatment("exp_sb") == (edited.audienceStrict ? 0 : 1));
         }
         REQUIRE(context->pending() == 2);
+        // Each arm is kept once however often the strictness flips.
+        REQUIRE(ContextTestAccess::recorded_arms(*context, "exp_sb") == 2);
     }
     SECTION("alternating strictness before the anchor records full-on and the mismatch once each") {
         ClockScope clock(ANCHOR - 10);

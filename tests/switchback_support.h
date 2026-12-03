@@ -163,6 +163,9 @@ struct ContextTestAccess {
     static std::string slot_audience(Context& context, const std::string& name) {
         return current_slot(context, name).audience;
     }
+    static size_t recorded_arms(Context& context, const std::string& name) {
+        return current_slot(context, name).recorded_variants.size();
+    }
     // Slots dropped while a call was in progress, parked until the outermost call returns.
     static size_t retired_slots(Context& context) {
         return context.switchbacks_ ? context.switchbacks_->retired.size() : 0;
