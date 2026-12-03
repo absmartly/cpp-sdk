@@ -54,15 +54,15 @@
   result flips re-resolves a cached switchback for the current period (java-sdk
   keeps it until the period ends). A refresh that changes only `audienceStrict`
   re-resolves it where the unit mismatches the audience, so the served variables
-  and a shared variable key's winner follow the new definition; when the arm
-  stays the same (a mismatched unit already drawing control, a traffic miss,
-  before the anchor, or a custom assignment of control) an exposure already
-  recorded is not recorded again, while a silent control before the anchor
-  recorded nothing and a strict mismatch then records its first exposure. This
-  applies only where the audience decided the arm: an unchanged override, a
-  period won by a matching rule and a unit that matches the audience keep their
-  cached arm, and such an edit exposes nothing again. The unit-experiment cache
-  behaves as in 1.1.0.
+  and a shared variable key's winner follow the new definition; an arm already
+  recorded in the period is not recorded again, however often the strictness
+  flips (for example a mismatched unit already drawing control, a traffic miss,
+  before the anchor, or a custom assignment of control), while a silent control
+  before the anchor recorded nothing and a strict mismatch then records its
+  first exposure. This applies only where the audience decided the arm: an
+  unchanged override, a period won by a matching rule and a unit that matches
+  the audience keep their cached arm, and such an edit exposes nothing again.
+  The unit-experiment cache behaves as in 1.1.0.
 - 1.1.0 source keeps compiling: `ContextData` and `ExperimentData` keep their
   released structured-binding shapes (1 and 19 elements), `Assignment` and
   `ExperimentIndex` are unchanged from 1.1.0 (the switchback state lives inside

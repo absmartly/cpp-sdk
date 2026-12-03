@@ -29,6 +29,10 @@ const std::string& fallback_unit_type(const SwitchbackIndex& switchback) {
     return switchback.sources.empty() ? switchback.unit_type : switchback.sources.front().type;
 }
 
+bool contains(const std::vector<int>& variants, int variant) {
+    return std::find(variants.begin(), variants.end(), variant) != variants.end();
+}
+
 std::string audience_string(const nlohmann::json& audience) {
     if (audience.is_string()) return audience.get<std::string>();
     return audience.is_null() ? std::string() : audience.dump();
@@ -236,9 +240,9 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         custom_it != cassignments_.end() ? std::optional<int>(custom_it->second) : std::nullopt;
     const auto override_it = overrides_.find(experiment_name);
 
-    // The arm already recorded in this period, kept when only audienceStrict changed: the slot is
-    // re-resolved so its decision follows the new definition, but the same arm is not exposed again.
-    std::optional<int> recorded_variant;
+    // The arms already recorded in this period, kept when only audienceStrict changed: the slot is
+    // re-resolved so its decision follows the new definition, but no arm is exposed twice.
+    std::vector<int> recorded_variants;
     auto cached = slots.find(period);
     if (cached != slots.end()) {
         auto& slot = cached->second;
@@ -293,9 +297,11 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
                     existing.attrs_seq = attrs_seq_;
                     return existing;
                 }
-                // A silent slot recorded nothing itself, but keeps what an earlier slot recorded.
-                recorded_variant = existing.exposed && !slot.silent ? std::optional<int>(existing.variant)
-                                                                     : slot.recorded_variant;
+                // A silent slot recorded nothing itself, but keeps what earlier slots recorded.
+                recorded_variants = std::move(slot.recorded_variants);
+                if (existing.exposed && !slot.silent && !contains(recorded_variants, existing.variant)) {
+                    recorded_variants.push_back(existing.variant);
+                }
             }
         }
     }
@@ -332,8 +338,8 @@ Assignment& Context::switchback_assignment(const std::string& experiment_name, c
         assignment.variables = experiment.variables[static_cast<size_t>(assignment.variant)];
         assignment.has_variables = true;
     }
-    assignment.exposed = slot.silent || recorded_variant == assignment.variant;
-    slot.recorded_variant = recorded_variant;
+    assignment.exposed = slot.silent || contains(recorded_variants, assignment.variant);
+    slot.recorded_variants = std::move(recorded_variants);
 
     if (cached != slots.end()) {
         switchbacks_->drop(slots, cached, call_depth_ != 0);

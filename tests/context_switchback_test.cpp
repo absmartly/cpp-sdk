@@ -645,6 +645,33 @@ TEST_CASE("Switchback: an audienceStrict-only refresh does not re-expose an inel
         REQUIRE(context->treatment("exp_sb") == 0);
         REQUIRE(published(*context) == json::array({store_exposure(1, "exp_sb", 0, ANCHOR - 5, STRICT_MISMATCH)}));
     }
+    SECTION("alternating strictness records each arm of the period once") {
+        // Period 1 draws 1: lenient serves 1, strict serves the mismatch's 0.
+        ClockScope clock(ANCHOR + HOUR + 5);
+        REQUIRE(EXPECTED_2_ARMS[1] == 1);
+        auto context = create(data_of({lenient}));
+        REQUIRE(context->treatment("exp_sb") == 1);
+        for (const auto& edited : {strict, lenient, strict, lenient}) {
+            context->refresh(data_of({edited}));
+            TestClock::now += 1;
+            REQUIRE(context->treatment("exp_sb") == (edited.audienceStrict ? 0 : 1));
+        }
+        REQUIRE(context->pending() == 2);
+    }
+    SECTION("alternating strictness before the anchor records full-on and the mismatch once each") {
+        ClockScope clock(ANCHOR - 10);
+        auto full_on_strict = strict;
+        auto full_on_lenient = lenient;
+        full_on_strict.fullOnVariant = full_on_lenient.fullOnVariant = 1;
+        auto context = create(data_of({full_on_strict}));
+        REQUIRE(context->treatment("exp_sb") == 0);
+        for (const auto& edited : {full_on_lenient, full_on_strict, full_on_lenient}) {
+            context->refresh(data_of({edited}));
+            TestClock::now += 1;
+            REQUIRE(context->treatment("exp_sb") == (edited.audienceStrict ? 0 : 1));
+        }
+        REQUIRE(context->pending() == 2);
+    }
     SECTION("before the anchor: a recorded mismatch stays recorded through a silent lenient slot") {
         ClockScope clock(ANCHOR - 10);
         auto context = create(data_of({strict}));
@@ -1357,11 +1384,12 @@ TEST_CASE("Switchback: the slot before the anchor does not count against period 
         strict.audience = STRICT_GOLD_AUDIENCE;
         strict.audienceStrict = true;
         auto context = create(data_of({strict}));
-        for (const int64_t at : {ANCHOR - 10, ANCHOR + 5, ANCHOR + HOUR + 5, ANCHOR - 5}) {
+        // The third period evicts period 0, never the slot before the anchor.
+        for (const int64_t at : {ANCHOR - 10, ANCHOR + 5, ANCHOR + HOUR + 5, ANCHOR + 2 * HOUR + 5, ANCHOR - 5}) {
             TestClock::now = at;
             REQUIRE(context->treatment("exp_sb") == 0);
         }
-        REQUIRE(context->pending() == 3);
+        REQUIRE(context->pending() == 4);
         REQUIRE(ContextTestAccess::switchback_slots(*context) == 3);
     }
 }
