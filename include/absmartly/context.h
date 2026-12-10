@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include <map>
 #include <set>
+#include <tuple>
 #include <vector>
 #include <string>
 #include <memory>
@@ -19,6 +20,13 @@
 #include <future>
 
 namespace absmartly {
+
+namespace internal {
+struct SwitchbackIndex;
+struct SwitchbackSlot;
+struct SwitchbackState;
+struct ContextTestAccess;
+}
 
 // A unit's arm in one holdout, cached per (holdout id, unit type) while the
 // holdout's iteration is unchanged. The arm count is pinned with the arm: arm 1
@@ -161,9 +169,13 @@ private:
     // A supplied index must belong to the live data generation; all validation still runs.
     Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment = nullptr);
     std::pair<const std::string*, Assignment*> variable_assignment(const std::string& key,
-                                                                   std::vector<nlohmann::json>* holdout_events);
-    void queue_exposure(const std::string& experiment_name, const Assignment& assignment);
-    void trigger_exposures(const std::string& experiment_name, const Assignment& assignment);
+                                                                   std::vector<nlohmann::json>* holdout_events,
+                                                                   std::optional<int64_t>& now);
+    void queue_exposure(const std::string& experiment_name, const Assignment& assignment,
+                        const std::optional<int64_t>& now);
+    void expose(const std::string& experiment_name, Assignment& assignment, std::optional<int64_t> now);
+    void trigger_exposures(const std::string& experiment_name, const Assignment& assignment,
+                           const std::optional<int64_t>& now);
     nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment);
     void enqueue_holdout_exposures(const std::vector<HoldoutPin>& holdouts, std::vector<nlohmann::json>& events);
     std::shared_ptr<HoldoutAssignment> get_holdout_assignment(const HoldoutData& holdout, const std::string& unit_type);
@@ -242,6 +254,56 @@ private:
 
     // Variable reads that reused their candidate's index entry instead of looking the name up.
     unsigned long long index_reuses_ = 0;
+
+    // Switchback experiments (src/context_switchback.cpp). A call reads the clock at most once,
+    // when it first meets a switchback, and resolves and exposes every switchback at that reading.
+    // treatment() and peek() once a switchback has been loaded; out of line, off the unit path.
+    int switchback_treatment(const std::string& experiment_name);
+    int switchback_peek(const std::string& experiment_name);
+    Assignment& get_or_create_assignment(const std::string& experiment_name, std::optional<int64_t>& now);
+    Assignment& get_or_create_assignment(const std::string& experiment_name, const ExperimentIndex* experiment,
+                                         std::optional<int64_t>& now);
+    Assignment& switchback_assignment(const std::string& experiment_name, const ExperimentIndex& experiment,
+                                      const internal::SwitchbackIndex& switchback,
+                                      int64_t now);
+    void resolve_switchback(internal::SwitchbackSlot& slot, const ExperimentIndex& experiment,
+                            const internal::SwitchbackIndex& switchback, int64_t period);
+    bool audience_mismatch_for(const ExperimentData& data);
+    bool audience_mismatch_for(const std::string& audience) const;
+    bool audience_still_matches(const std::string& audience, const Assignment& assignment) const;
+    static bool audience_consulted(const internal::SwitchbackSlot& slot);
+    const internal::SwitchbackIndex* switchback_index(const ExperimentIndex& experiment) const;
+    bool is_switchback_experiment(const ExperimentIndex& experiment) const;
+    // Built before anything is installed (map nodes keep their addresses when index moves), so a
+    // failure leaves the installed data untouched.
+    static std::map<const ExperimentIndex*, const internal::SwitchbackIndex*> switchback_entries(
+        const std::map<std::string, ExperimentIndex>& index,
+        const std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>>& switchback_index);
+    nlohmann::json enqueue_exposure(const std::string& experiment_name, const Assignment& assignment,
+                                    int64_t exposed_at);
+    std::optional<RuleResolution> resolve_rule(const ExperimentIndex& experiment, const std::string& unit_type,
+                                               bool unit_pinned_missing);
+    // Gives a new index's switchbacks their generations; touches nothing installed, so a later
+    // failure before the index is installed leaves the context as it was.
+    std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>>
+    index_switchbacks(const std::map<std::string, ExperimentIndex>& index);
+    // Once the new index is installed: drops what a switchback replaced or what was removed.
+    void retire_replaced_switchbacks();
+    void invalidate_absent_switchbacks();
+    // The SDK's own tests only (tests/switchback_support.h); not API.
+    friend struct internal::ContextTestAccess;
+
+    // Null until the first data load that has a switchback.
+    std::shared_ptr<internal::SwitchbackState> switchbacks_;
+    // Switchback metadata for index_, keyed by experiment name and, for reads, by the address of
+    // its index_ entry (map nodes never move). Kept outside released public aggregates so their
+    // member layout and structured-binding shape stay as in 1.1.0.
+    std::map<std::string, std::shared_ptr<internal::SwitchbackIndex>, std::less<>> switchback_index_;
+    std::map<const ExperimentIndex*, const internal::SwitchbackIndex*> switchback_by_entry_;
+    // Lookups in switchback_by_entry_, so tests can pin that unit reads make none.
+    mutable unsigned long long switchback_lookups_ = 0;
+    // treatment() and variable_value() calls in progress, re-entrant ones included.
+    int call_depth_ = 0;
 
 };
 

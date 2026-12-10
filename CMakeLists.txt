@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(absmartly-sdk VERSION 1.1.0 LANGUAGES CXX)
+project(absmartly-sdk VERSION 1.2.0 LANGUAGES CXX)
 
 include(FetchContent)
 include(GNUInstallDirs)
@@ -19,6 +19,9 @@ add_library(absmartly-sdk
   src/variant_assigner.cpp
   src/utils.cpp
   src/context.cpp
+  src/clock.cpp
+  src/switchback.cpp
+  src/context_switchback.cpp
   src/client.cpp
   src/default_context_data_provider.cpp
   src/default_context_publisher.cpp
