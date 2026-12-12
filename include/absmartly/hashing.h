@@ -19,6 +19,9 @@ std::string hash_unit(const nlohmann::json& unit);
 std::string unit_to_string(const nlohmann::json& unit);
 inline std::string hash_unit(const char* unit) { return hash_unit(std::string(unit)); }
 std::string base64url_no_padding(const uint8_t* data, size_t len);
+// The UTF-8 bytes hash_unit hashes. A std::string already holds UTF-8, so this
+// copies its bytes as they are.
+std::vector<uint8_t> utf8_bytes(const std::string& value);
 
 int choose_variant(const std::vector<double>& split, double probability);
 

@@ -20,6 +20,7 @@
 // dependency of the SDK itself, only on the client side).
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <absmartly/sdk.h>
 #include <absmartly/sdk_version.h>
@@ -29,6 +30,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <curl/curl.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -107,9 +111,12 @@ bool read_request(int fd, CapturedRequest& out) {
 }
 
 void send_response(int fd, int status, const std::string& status_text,
-                   const std::string& body) {
+                   const std::string& body, const std::string& content_encoding = "") {
     std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_text + "\r\n";
     resp += "Content-Type: application/json\r\n";
+    if (!content_encoding.empty()) {
+        resp += "Content-Encoding: " + content_encoding + "\r\n";
+    }
     resp += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     resp += "Connection: close\r\n\r\n";
     resp += body;
@@ -145,6 +152,12 @@ public:
 
     uint16_t port() const { return port_; }
 
+    // Body and Content-Encoding the GET is answered with.
+    void serve_get(std::string body, std::string content_encoding) {
+        get_body_ = std::move(body);
+        get_content_encoding_ = std::move(content_encoding);
+    }
+
     void start(int count) {
         thread_ = std::thread([this, count]() {
             for (int i = 0; i < count; ++i) {
@@ -158,7 +171,7 @@ public:
                         requests_.push_back(req);
                     }
                     if (req.method == "GET") {
-                        send_response(client, 200, "OK", R"({"experiments":[]})");
+                        send_response(client, 200, "OK", get_body_, get_content_encoding_);
                     } else {
                         send_response(client, 200, "OK", "{}");
                     }
@@ -179,6 +192,8 @@ private:
     std::thread thread_;
     std::mutex mutex_;
     std::vector<CapturedRequest> requests_;
+    std::string get_body_ = R"({"experiments":[]})";
+    std::string get_content_encoding_;
 };
 
 } // namespace
@@ -248,4 +263,139 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     REQUIRE(body["goals"][0]["name"] == "payment");
 
     REQUIRE(event.publishedAt > 0);
+}
+
+namespace {
+
+// kCompressedBody as gzip (gzip -9 -n) and as brotli (python brotli 1.2.1), so
+// every coding decodes to the same context.
+const std::string kCompressedBody =
+    R"({"experiments":[{"id":7,"name":"compressed","unitType":"user_id","iteration":1,"seedHi":0,"seedLo":0}]})";
+const std::vector<uint8_t> kGzipBody = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x25, 0xc8, 0x3b, 0x0a, 0x80, 0x30,
+    0x10, 0x05, 0xc0, 0xbb, 0xbc, 0x3a, 0x85, 0x56, 0xc2, 0x9e, 0xc0, 0xc2, 0xd2, 0x4e, 0x44, 0xc4,
+    0xbc, 0x62, 0x8b, 0x7c, 0xc8, 0x46, 0x50, 0xc4, 0xbb, 0xab, 0xd8, 0x0d, 0x73, 0x81, 0x47, 0x66,
+    0xd1, 0xc0, 0x58, 0x0d, 0x32, 0x5d, 0x50, 0x0f, 0xe9, 0x1c, 0xe2, 0x1a, 0x08, 0xc1, 0x96, 0x42,
+    0x2e, 0x34, 0xa3, 0x87, 0xc3, 0x1e, 0xb5, 0x8e, 0x67, 0xfe, 0x7e, 0x37, 0x96, 0x45, 0xbf, 0xd4,
+    0xca, 0xb2, 0x56, 0x4d, 0x11, 0xd2, 0x3a, 0x18, 0xe9, 0x7b, 0x85, 0x34, 0x3f, 0x87, 0xf4, 0xf2,
+    0x9e, 0xef, 0x07, 0x7d, 0x67, 0xa5, 0xf6, 0x67, 0x00, 0x00, 0x00};
+const std::vector<uint8_t> kBrotliBody = {
+    0x1b, 0x66, 0x00, 0x20, 0x8c, 0xd3, 0x1d, 0xf5, 0x63, 0x18, 0x64, 0x45, 0x08, 0xaa, 0x76, 0xe4,
+    0x0b, 0x54, 0x14, 0x68, 0x10, 0x58, 0xd3, 0x24, 0x77, 0xf0, 0x52, 0x50, 0xf6, 0xa9, 0xc3, 0xd2,
+    0xe7, 0x06, 0x07, 0x1c, 0x20, 0x07, 0x16, 0x06, 0x18, 0x68, 0x22, 0xe3, 0xc6, 0xf3, 0x1e, 0x63,
+    0x39, 0x13, 0x89, 0x6b, 0x26, 0xda, 0x27, 0x66, 0x12, 0x42, 0x0b, 0xe6, 0x0d, 0x9e, 0xd7, 0x63,
+    0x11, 0xf1, 0x71, 0x0e, 0x82, 0x81, 0xde, 0x21, 0x22, 0xbe, 0x0b, 0xf8, 0x1d, 0xd4, 0x78, 0xb6,
+    0x7a, 0xa0, 0x00, 0xe3, 0xfa, 0x35};
+
+// The codings an Accept-Encoding header lists with a non-zero q, lower-cased.
+std::vector<std::string> advertised_codings(const std::string& header) {
+    std::vector<std::string> codings;
+    size_t pos = 0;
+    while (pos <= header.size()) {
+        size_t comma = header.find(',', pos);
+        if (comma == std::string::npos) comma = header.size();
+        std::string item = header.substr(pos, comma - pos);
+        pos = comma + 1;
+        size_t semi = item.find(';');
+        std::string params = semi == std::string::npos ? "" : item.substr(semi + 1);
+        std::string coding = item.substr(0, semi);
+        size_t b = coding.find_first_not_of(" \t");
+        size_t e = coding.find_last_not_of(" \t");
+        if (b == std::string::npos) continue;
+        coding = to_lower(coding.substr(b, e - b + 1));
+        size_t q = params.find("q=");
+        if (q != std::string::npos && std::stod(params.substr(q + 2)) == 0.0) continue;
+        codings.push_back(coding);
+    }
+    return codings;
+}
+
+bool advertises(const std::string& header, const std::string& coding) {
+    auto codings = advertised_codings(header);
+    return std::find(codings.begin(), codings.end(), coding) != codings.end();
+}
+
+bool libcurl_has_brotli() {
+    return (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_BROTLI) != 0;
+}
+
+struct FetchedContext {
+    std::shared_ptr<absmartly::SDK> sdk;
+    std::unique_ptr<absmartly::Context> context;
+    absmartly::Context* operator->() const { return context.get(); }
+};
+
+FetchedContext fetch_context(LocalServer& server, absmartly::HTTPMode mode) {
+    absmartly::ClientConfig client_config;
+    client_config.endpoint = "http://127.0.0.1:" + std::to_string(server.port());
+    client_config.api_key = "test-api-key";
+    client_config.application = "www";
+    client_config.environment = "test";
+
+    auto sdk = absmartly::SDK::create_simple(client_config, mode);
+
+    absmartly::ContextConfig context_config;
+    context_config.publish_delay = -1;
+    context_config.units = {{"user_id", "123456"}};
+
+    FetchedContext fetched{sdk, sdk->create_context(context_config)};
+    fetched->wait_until_ready();
+    return fetched;
+}
+
+} // namespace
+
+TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][http][compression]") {
+    const auto mode = GENERATE(absmartly::HTTPMode::async, absmartly::HTTPMode::sync);
+    CAPTURE(mode == absmartly::HTTPMode::async ? "async" : "sync");
+
+    SECTION("Accept-Encoding lists gzip, and br when libcurl can decode it") {
+        LocalServer server;
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+
+        auto requests = server.requests();
+        REQUIRE(requests.size() == 1);
+        REQUIRE(requests[0].method == "GET");
+        REQUIRE(requests[0].headers.count("accept-encoding") == 1);
+        const std::string& accept = requests[0].headers.at("accept-encoding");
+        CAPTURE(accept);
+        REQUIRE(advertises(accept, "gzip"));
+        // libcurl advertises only codings it can decode, so br follows the build.
+        REQUIRE(advertises(accept, "br") == libcurl_has_brotli());
+    }
+
+    SECTION("a response without Content-Encoding still loads") {
+        LocalServer server;
+        server.serve_get(kCompressedBody, "");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE_FALSE(ctx->is_failed());
+        REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+
+    SECTION("a gzip response is decoded") {
+        LocalServer server;
+        server.serve_get(std::string(kGzipBody.begin(), kGzipBody.end()), "gzip");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE_FALSE(ctx->is_failed());
+        REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+
+    SECTION("a br response is decoded") {
+        if (!libcurl_has_brotli()) {
+            SKIP("libcurl was built without brotli, so br is neither advertised nor decoded");
+        }
+        LocalServer server;
+        server.serve_get(std::string(kBrotliBody.begin(), kBrotliBody.end()), "br");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE_FALSE(ctx->is_failed());
+        REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
 }
