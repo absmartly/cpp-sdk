@@ -26,14 +26,16 @@
   No new dependency: br is decoded only when the system libcurl was built with
   brotli (Debian/Ubuntu `libcurl4`, Fedora and Homebrew curl are); otherwise
   br is simply not advertised.
-  A context response whose `Content-Encoding` libcurl cannot decode (an
-  unknown coding such as `compress`, or a body labelled `gzip` that is not
-  gzip) now loads as a failed context instead of being parsed as-is.
 
 ### Changed
 
 - The built-in clients' context GET now sends an `Accept-Encoding` header
   (see Fixed). Publish (`PUT`) requests are unchanged.
+- With the built-in clients, a context response whose `Content-Encoding`
+  libcurl cannot decode (an unknown coding such as `compress`, or a body
+  labelled `gzip` that is not gzip) now loads as a failed context instead of
+  being parsed as-is. Affects only servers or proxies that mislabel the body;
+  the Collector sends identity, gzip or br.
 - `X-Agent` is now `absmartly-cpp-sdk/1.3.0`; update export/dashboard `agent`
   filters that match the old exact `absmartly-cpp-sdk/1.2.0` value.
 

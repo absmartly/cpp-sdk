@@ -211,7 +211,9 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     client_config.application = "www";
     client_config.environment = "test";
 
-    auto sdk = absmartly::SDK::create_simple(client_config, absmartly::HTTPMode::async);
+    const auto mode = GENERATE(absmartly::HTTPMode::async, absmartly::HTTPMode::sync);
+    CAPTURE(mode == absmartly::HTTPMode::async ? "async" : "sync");
+    auto sdk = absmartly::SDK::create_simple(client_config, mode);
 
     absmartly::ContextConfig context_config;
     context_config.publish_delay = -1;
