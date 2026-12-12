@@ -250,6 +250,8 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     REQUIRE(put.headers.at("x-application-version") == "0");
     REQUIRE(put.headers.at("x-agent") == std::string("absmartly-cpp-sdk/") + absmartly::SDK_VERSION);
     REQUIRE(put.headers.at("content-type").find("application/json") != std::string::npos);
+    // Only the context GET negotiates a compressed response.
+    REQUIRE(put.headers.count("accept-encoding") == 0);
 
     auto body = nlohmann::json::parse(put.body);
     REQUIRE(body.contains("hashed"));
