@@ -25,6 +25,9 @@ jobs:
         run: cmake --build build --parallel
 
       - name: Test
+        # The runner's libcurl is built with brotli, so the br context-fetch cases must run, not skip.
+        env:
+          ABSMARTLY_EXPECT_BROTLI: "1"
         run: ctest --test-dir build --output-on-failure
 
       - name: Package
@@ -81,4 +84,6 @@ jobs:
         run: cmake --build build --parallel --target absmartly_tests
 
       - name: Test
+        env:
+          ABSMARTLY_EXPECT_BROTLI: "1"
         run: build/tests/absmartly_tests

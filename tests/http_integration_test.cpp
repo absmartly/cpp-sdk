@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -319,6 +320,13 @@ bool libcurl_has_brotli() {
     return (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_BROTLI) != 0;
 }
 
+// CI sets ABSMARTLY_EXPECT_BROTLI=1 so a libcurl without brotli fails there
+// instead of skipping the br cases.
+bool brotli_expected() {
+    const char* value = std::getenv("ABSMARTLY_EXPECT_BROTLI");
+    return value != nullptr && std::string(value) == "1";
+}
+
 struct FetchedContext {
     std::shared_ptr<absmartly::SDK> sdk;
     std::unique_ptr<absmartly::Context> context;
@@ -348,6 +356,10 @@ FetchedContext fetch_context(LocalServer& server, absmartly::HTTPMode mode) {
 TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][http][compression]") {
     const auto mode = GENERATE(absmartly::HTTPMode::async, absmartly::HTTPMode::sync);
     CAPTURE(mode == absmartly::HTTPMode::async ? "async" : "sync");
+
+    if (brotli_expected()) {
+        REQUIRE(libcurl_has_brotli());
+    }
 
     SECTION("Accept-Encoding lists gzip, and br when libcurl can decode it") {
         LocalServer server;

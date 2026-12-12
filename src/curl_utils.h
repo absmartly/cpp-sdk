@@ -47,6 +47,13 @@ inline curl_slist* build_header_list(const std::map<std::string, std::string>& h
     return list;
 }
 
+// Advertises in Accept-Encoding, and transparently decodes, every content coding
+// this libcurl was built with (gzip and deflate with zlib, br with brotli, zstd
+// with zstd). A response without Content-Encoding is passed through unchanged.
+inline void accept_compressed_response(CURL* curl) {
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+}
+
 inline size_t write_callback(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* body = static_cast<std::vector<uint8_t>*>(userdata);
     size_t total_size = size * nmemb;
