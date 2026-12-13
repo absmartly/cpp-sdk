@@ -149,7 +149,11 @@ public:
     }
 
     ~LocalServer() {
-        if (listen_fd_ >= 0) ::close(listen_fd_);
+        // shutdown() wakes an accept() still waiting for a request that never came.
+        if (listen_fd_ >= 0) {
+            ::shutdown(listen_fd_, SHUT_RDWR);
+            ::close(listen_fd_);
+        }
         if (thread_.joinable()) thread_.join();
     }
 
@@ -380,8 +384,11 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         const std::string& accept = requests[0].headers.at("accept-encoding");
         CAPTURE(accept);
         REQUIRE(advertises(accept, "gzip"));
-        // libcurl advertises only codings it can decode, so br follows the build.
+        // libcurl advertises only codings it can decode, so the rest follow the build.
+        const auto features = curl_version_info(CURLVERSION_NOW)->features;
+        REQUIRE(advertises(accept, "deflate") == ((features & CURL_VERSION_LIBZ) != 0));
         REQUIRE(advertises(accept, "br") == libcurl_has_brotli());
+        REQUIRE(advertises(accept, "zstd") == ((features & CURL_VERSION_ZSTD) != 0));
     }
 
     SECTION("a response without Content-Encoding still loads") {
