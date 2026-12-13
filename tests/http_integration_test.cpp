@@ -22,6 +22,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <absmartly/async_http_client.h>
+#include <absmartly/default_http_client.h>
 #include <absmartly/sdk.h>
 #include <absmartly/sdk_version.h>
 
@@ -413,5 +415,26 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         REQUIRE(ctx->is_ready());
         REQUIRE_FALSE(ctx->is_failed());
         REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+}
+
+TEST_CASE("Only the context GET asks for a compressed response", "[integration][http][compression]") {
+    LocalServer server;
+    server.start(3);
+    const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+    const std::vector<uint8_t> body = {'{', '}'};
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    REQUIRE(sync_client.post(url, {}, {}, body).get().status_code == 200);
+    REQUIRE(async_client.post(url, {}, {}, body).get().status_code == 200);
+    REQUIRE(async_client.put(url, {}, {}, body).get().status_code == 200);
+
+    auto requests = server.requests();
+    REQUIRE(requests.size() == 3);
+    for (const auto& request : requests) {
+        CAPTURE(request.method);
+        REQUIRE(request.method != "GET");
+        REQUIRE(request.headers.count("accept-encoding") == 0);
     }
 }
