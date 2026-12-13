@@ -334,22 +334,27 @@ bool libcurl_has_zlib() {
     return libcurl_has(CURL_VERSION_LIBZ);
 }
 
-// Headers older than the feature bit (brotli 7.57.0, zstd 7.72.0) mean a
-// libcurl that cannot decode it either.
-bool libcurl_has_brotli() {
+// Feature bits are stable ABI, so headers older than the bit (brotli 7.57.0,
+// zstd 7.72.0) still ask the running, possibly newer, libcurl for it.
 #ifdef CURL_VERSION_BROTLI
-    return libcurl_has(CURL_VERSION_BROTLI);
+constexpr int kCurlVersionBrotli = CURL_VERSION_BROTLI;
 #else
-    return false;
+constexpr int kCurlVersionBrotli = 1 << 23;
 #endif
+#ifdef CURL_VERSION_ZSTD
+constexpr int kCurlVersionZstd = CURL_VERSION_ZSTD;
+#else
+constexpr int kCurlVersionZstd = 1 << 26;
+#endif
+static_assert(kCurlVersionBrotli == (1 << 23) && kCurlVersionZstd == (1 << 26),
+              "libcurl feature bits are ABI-stable");
+
+bool libcurl_has_brotli() {
+    return libcurl_has(kCurlVersionBrotli);
 }
 
 bool libcurl_has_zstd() {
-#ifdef CURL_VERSION_ZSTD
-    return libcurl_has(CURL_VERSION_ZSTD);
-#else
-    return false;
-#endif
+    return libcurl_has(kCurlVersionZstd);
 }
 
 // CI sets ABSMARTLY_EXPECT_BROTLI=1 so a libcurl without zlib or brotli fails
