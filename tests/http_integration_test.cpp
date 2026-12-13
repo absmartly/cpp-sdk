@@ -364,13 +364,7 @@ bool brotli_expected() {
     return value != nullptr && std::string(value) == "1";
 }
 
-struct FetchedContext {
-    std::shared_ptr<absmartly::SDK> sdk;
-    std::unique_ptr<absmartly::Context> context;
-    absmartly::Context* operator->() const { return context.get(); }
-};
-
-FetchedContext fetch_context(LocalServer& server, absmartly::HTTPMode mode) {
+std::unique_ptr<absmartly::Context> fetch_context(LocalServer& server, absmartly::HTTPMode mode) {
     absmartly::ClientConfig client_config;
     client_config.endpoint = "http://127.0.0.1:" + std::to_string(server.port());
     client_config.api_key = "test-api-key";
@@ -383,9 +377,10 @@ FetchedContext fetch_context(LocalServer& server, absmartly::HTTPMode mode) {
     context_config.publish_delay = -1;
     context_config.units = {{"user_id", "123456"}};
 
-    FetchedContext fetched{sdk, sdk->create_context(context_config)};
-    fetched->wait_until_ready();
-    return fetched;
+    // The context retains the SDK's provider and publisher, and they retain the client.
+    auto ctx = sdk->create_context(context_config);
+    ctx->wait_until_ready();
+    return ctx;
 }
 
 } // namespace
