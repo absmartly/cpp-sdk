@@ -437,6 +437,9 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
     }
 
     SECTION("a response libcurl cannot decode loads as a failed context") {
+        if (!libcurl_has_zlib() && !libcurl_has_brotli() && !libcurl_has_zstd()) {
+            SKIP("libcurl has no decoders, so it requests no coding and passes every body through");
+        }
         LocalServer server;
         server.serve_get(kCompressedBody, "compress");
         server.start(1);
