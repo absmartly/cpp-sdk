@@ -532,3 +532,31 @@ TEST_CASE("A GET with its own Range or Accept-Encoding gets the encoded bytes", 
         }
     }
 }
+
+TEST_CASE("Only an exact Range or Accept-Encoding header turns decoding off", "[integration][http][compression]") {
+    using Headers = std::map<std::string, std::string>;
+    const auto headers = GENERATE(Headers{{"If-Range", "\"etag\""}}, Headers{{"X-Range", "bytes=20-59"}},
+                                  Headers{{"X-Accept-Encoding", "gzip"}});
+    CAPTURE(headers.begin()->first);
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    for (absmartly::HTTPClient* client : {static_cast<absmartly::HTTPClient*>(&sync_client),
+                                          static_cast<absmartly::HTTPClient*>(&async_client)}) {
+        if (!libcurl_has_zlib()) {
+            SKIP("libcurl was built without zlib, so gzip is neither advertised nor decoded");
+        }
+        LocalServer server;
+        server.serve_get(std::string(kGzipBody.begin(), kGzipBody.end()), "gzip");
+        server.start(1);
+        const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+
+        auto response = client->get(url, {}, headers).get();
+        REQUIRE(response.status_code == 200);
+        REQUIRE(std::string(response.content.begin(), response.content.end()) == kCompressedBody);
+
+        auto requests = server.requests();
+        REQUIRE(requests.size() == 1);
+        REQUIRE(advertises(requests[0].headers.at("accept-encoding"), "gzip"));
+    }
+}
