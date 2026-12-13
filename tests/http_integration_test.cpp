@@ -326,12 +326,34 @@ bool advertises(const std::string& header, const std::string& coding) {
     return std::find(codings.begin(), codings.end(), coding) != codings.end();
 }
 
-bool libcurl_has_brotli() {
-    return (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_BROTLI) != 0;
+bool libcurl_has(int feature) {
+    return (curl_version_info(CURLVERSION_NOW)->features & feature) != 0;
 }
 
-// CI sets ABSMARTLY_EXPECT_BROTLI=1 so a libcurl without brotli fails there
-// instead of skipping the br cases.
+bool libcurl_has_zlib() {
+    return libcurl_has(CURL_VERSION_LIBZ);
+}
+
+// Headers older than the feature bit (brotli 7.57.0, zstd 7.72.0) mean a
+// libcurl that cannot decode it either.
+bool libcurl_has_brotli() {
+#ifdef CURL_VERSION_BROTLI
+    return libcurl_has(CURL_VERSION_BROTLI);
+#else
+    return false;
+#endif
+}
+
+bool libcurl_has_zstd() {
+#ifdef CURL_VERSION_ZSTD
+    return libcurl_has(CURL_VERSION_ZSTD);
+#else
+    return false;
+#endif
+}
+
+// CI sets ABSMARTLY_EXPECT_BROTLI=1 so a libcurl without zlib or brotli fails
+// there instead of skipping the gzip or br cases.
 bool brotli_expected() {
     const char* value = std::getenv("ABSMARTLY_EXPECT_BROTLI");
     return value != nullptr && std::string(value) == "1";
@@ -368,10 +390,11 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
     CAPTURE(mode == absmartly::HTTPMode::async ? "async" : "sync");
 
     if (brotli_expected()) {
+        REQUIRE(libcurl_has_zlib());
         REQUIRE(libcurl_has_brotli());
     }
 
-    SECTION("Accept-Encoding lists gzip, and br when libcurl can decode it") {
+    SECTION("Accept-Encoding lists the codings libcurl can decode") {
         LocalServer server;
         server.start(1);
         auto ctx = fetch_context(server, mode);
@@ -380,15 +403,14 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         auto requests = server.requests();
         REQUIRE(requests.size() == 1);
         REQUIRE(requests[0].method == "GET");
-        REQUIRE(requests[0].headers.count("accept-encoding") == 1);
-        const std::string& accept = requests[0].headers.at("accept-encoding");
+        const auto header = requests[0].headers.find("accept-encoding");
+        const std::string accept = header == requests[0].headers.end() ? "" : header->second;
         CAPTURE(accept);
-        REQUIRE(advertises(accept, "gzip"));
-        // libcurl advertises only codings it can decode, so the rest follow the build.
-        const auto features = curl_version_info(CURLVERSION_NOW)->features;
-        REQUIRE(advertises(accept, "deflate") == ((features & CURL_VERSION_LIBZ) != 0));
+        // libcurl advertises only codings it can decode, so each follows the build.
+        REQUIRE(advertises(accept, "gzip") == libcurl_has_zlib());
+        REQUIRE(advertises(accept, "deflate") == libcurl_has_zlib());
         REQUIRE(advertises(accept, "br") == libcurl_has_brotli());
-        REQUIRE(advertises(accept, "zstd") == ((features & CURL_VERSION_ZSTD) != 0));
+        REQUIRE(advertises(accept, "zstd") == libcurl_has_zstd());
     }
 
     SECTION("a response without Content-Encoding still loads") {
@@ -402,6 +424,9 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
     }
 
     SECTION("a gzip response is decoded") {
+        if (!libcurl_has_zlib()) {
+            SKIP("libcurl was built without zlib, so gzip is neither advertised nor decoded");
+        }
         LocalServer server;
         server.serve_get(std::string(kGzipBody.begin(), kGzipBody.end()), "gzip");
         server.start(1);
