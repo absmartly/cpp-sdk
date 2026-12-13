@@ -38,7 +38,7 @@
   libcurl cannot decode (an unknown coding such as `compress`, or a body
   labelled `gzip` that is not gzip) now loads as a failed context instead of
   being parsed as-is. Affects only servers or proxies that mislabel the body;
-  the Collector sends identity, gzip or br.
+  the Collector sends identity, gzip, br or zstd.
 - `X-Agent` is now `absmartly-cpp-sdk/1.3.0`; update export/dashboard `agent`
   filters that match the old exact `absmartly-cpp-sdk/1.2.0` value.
 
