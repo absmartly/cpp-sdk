@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <sstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -114,11 +115,15 @@ bool read_request(int fd, CapturedRequest& out) {
 }
 
 void send_response(int fd, int status, const std::string& status_text,
-                   const std::string& body, const std::string& content_encoding = "") {
+                   const std::string& body, const std::string& content_encoding = "",
+                   const std::string& content_range = "") {
     std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_text + "\r\n";
     resp += "Content-Type: application/json\r\n";
     if (!content_encoding.empty()) {
         resp += "Content-Encoding: " + content_encoding + "\r\n";
+    }
+    if (!content_range.empty()) {
+        resp += "Content-Range: " + content_range + "\r\n";
     }
     resp += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     resp += "Connection: close\r\n\r\n";
@@ -159,10 +164,10 @@ public:
 
     uint16_t port() const { return port_; }
 
-    // Body and Content-Encoding the GET is answered with.
-    void serve_get(std::string body, std::string content_encoding) {
+    void serve_get(std::string body, std::string content_encoding, std::string content_range = "") {
         get_body_ = std::move(body);
         get_content_encoding_ = std::move(content_encoding);
+        get_content_range_ = std::move(content_range);
     }
 
     void start(int count) {
@@ -178,7 +183,12 @@ public:
                         requests_.push_back(req);
                     }
                     if (req.method == "GET") {
-                        send_response(client, 200, "OK", get_body_, get_content_encoding_);
+                        if (get_content_range_.empty()) {
+                            send_response(client, 200, "OK", get_body_, get_content_encoding_);
+                        } else {
+                            send_response(client, 206, "Partial Content", get_body_, get_content_encoding_,
+                                          get_content_range_);
+                        }
                     } else {
                         send_response(client, 200, "OK", "{}");
                     }
@@ -201,6 +211,7 @@ private:
     std::vector<CapturedRequest> requests_;
     std::string get_body_ = R"({"experiments":[]})";
     std::string get_content_encoding_;
+    std::string get_content_range_;
 };
 
 } // namespace
@@ -258,7 +269,6 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     REQUIRE(put.headers.at("x-application-version") == "0");
     REQUIRE(put.headers.at("x-agent") == std::string("absmartly-cpp-sdk/") + absmartly::SDK_VERSION);
     REQUIRE(put.headers.at("content-type").find("application/json") != std::string::npos);
-    // Only the context GET negotiates a compressed response.
     REQUIRE(put.headers.count("accept-encoding") == 0);
 
     auto body = nlohmann::json::parse(put.body);
@@ -298,15 +308,11 @@ const std::vector<uint8_t> kBrotliBody = {
     0x11, 0xf1, 0x71, 0x0e, 0x82, 0x81, 0xde, 0x21, 0x22, 0xbe, 0x0b, 0xf8, 0x1d, 0xd4, 0x78, 0xb6,
     0x7a, 0xa0, 0x00, 0xe3, 0xfa, 0x35};
 
-// The codings an Accept-Encoding header lists with a non-zero q, lower-cased.
 std::vector<std::string> advertised_codings(const std::string& header) {
     std::vector<std::string> codings;
-    size_t pos = 0;
-    while (pos <= header.size()) {
-        size_t comma = header.find(',', pos);
-        if (comma == std::string::npos) comma = header.size();
-        std::string item = header.substr(pos, comma - pos);
-        pos = comma + 1;
+    std::istringstream items(header);
+    std::string item;
+    while (std::getline(items, item, ',')) {
         size_t semi = item.find(';');
         std::string params = semi == std::string::npos ? "" : item.substr(semi + 1);
         std::string coding = item.substr(0, semi);
@@ -406,11 +412,18 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         const auto header = requests[0].headers.find("accept-encoding");
         const std::string accept = header == requests[0].headers.end() ? "" : header->second;
         CAPTURE(accept);
-        // libcurl advertises only codings it can decode, so each follows the build.
-        REQUIRE(advertises(accept, "gzip") == libcurl_has_zlib());
-        REQUIRE(advertises(accept, "deflate") == libcurl_has_zlib());
-        REQUIRE(advertises(accept, "br") == libcurl_has_brotli());
-        REQUIRE(advertises(accept, "zstd") == libcurl_has_zstd());
+        // Exactly the codings this libcurl decodes, and nothing else.
+        std::vector<std::string> expected;
+        if (libcurl_has_zlib()) {
+            expected.push_back("deflate");
+            expected.push_back("gzip");
+        }
+        if (libcurl_has_brotli()) expected.push_back("br");
+        if (libcurl_has_zstd()) expected.push_back("zstd");
+        auto codings = advertised_codings(accept);
+        std::sort(codings.begin(), codings.end());
+        std::sort(expected.begin(), expected.end());
+        REQUIRE(codings == expected);
     }
 
     SECTION("a response without Content-Encoding still loads") {
@@ -421,6 +434,15 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         REQUIRE(ctx->is_ready());
         REQUIRE_FALSE(ctx->is_failed());
         REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+
+    SECTION("a response libcurl cannot decode loads as a failed context") {
+        LocalServer server;
+        server.serve_get(kCompressedBody, "compress");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE(ctx->is_failed());
     }
 
     SECTION("a gzip response is decoded") {
@@ -468,5 +490,45 @@ TEST_CASE("Only the context GET asks for a compressed response", "[integration][
         CAPTURE(request.method);
         REQUIRE(request.method != "GET");
         REQUIRE(request.headers.count("accept-encoding") == 0);
+    }
+}
+
+TEST_CASE("A GET with its own Range or Accept-Encoding gets the encoded bytes", "[integration][http][compression]") {
+    using Headers = std::map<std::string, std::string>;
+    // bytes 20-59 of the gzip body: not decodable on their own.
+    const std::string slice(kGzipBody.begin() + 20, kGzipBody.begin() + 60);
+    const std::string whole(kGzipBody.begin(), kGzipBody.end());
+    const auto headers = GENERATE(Headers{{"Range", "bytes=20-59"}}, Headers{{"range", "bytes=20-59"}},
+                                  Headers{{"Range", "bytes=20-59"}, {"Accept-Encoding", "gzip"}},
+                                  Headers{{"Accept-Encoding", "gzip"}}, Headers{{"accept-encoding", "gzip"}});
+    const bool ranged = headers.size() == 2 || headers.begin()->first == "Range" || headers.begin()->first == "range";
+    const bool caller_encoding = headers.size() == 2 || !ranged;
+    CAPTURE(headers.begin()->first, headers.size());
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    for (absmartly::HTTPClient* client : {static_cast<absmartly::HTTPClient*>(&sync_client),
+                                          static_cast<absmartly::HTTPClient*>(&async_client)}) {
+        LocalServer server;
+        if (ranged) {
+            server.serve_get(slice, "gzip", "bytes 20-59/" + std::to_string(kGzipBody.size()));
+        } else {
+            server.serve_get(whole, "gzip");
+        }
+        server.start(1);
+        const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+
+        auto response = client->get(url, {}, headers).get();
+        CAPTURE(response.status_message);
+        REQUIRE(response.status_code == (ranged ? 206 : 200));
+        REQUIRE(std::string(response.content.begin(), response.content.end()) == (ranged ? slice : whole));
+
+        auto requests = server.requests();
+        REQUIRE(requests.size() == 1);
+        if (caller_encoding) {
+            REQUIRE(requests[0].headers.at("accept-encoding") == "gzip");
+        } else {
+            REQUIRE(requests[0].headers.count("accept-encoding") == 0);
+        }
     }
 }

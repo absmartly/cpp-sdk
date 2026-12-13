@@ -31,9 +31,12 @@
 
 - `DefaultHTTPClient::get` and `AsyncHTTPClient::get` now send
   `Accept-Encoding` and return the decoded body (see Fixed); the SDK uses
-  `get()` only for the context fetch. Code that calls `get()` on these
-  clients directly and decompressed the response itself must stop doing so.
-  `put()` and `post()` (publish) are unchanged.
+  `get()` only for the context fetch. A `get()` whose headers include its own
+  `Accept-Encoding` or a `Range` is sent and returned exactly as in 1.2.0 (the
+  encoded bytes, so a byte range of a compressed body stays the requested
+  slice). Code that calls `get()` directly without those headers and
+  decompressed the response itself must stop doing so. `put()` and `post()`
+  (publish) are unchanged.
 - With the built-in clients, a context response whose `Content-Encoding`
   libcurl cannot decode (an unknown coding such as `compress`, or a body
   labelled `gzip` that is not gzip) now loads as a failed context instead of

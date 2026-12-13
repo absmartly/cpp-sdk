@@ -28,7 +28,7 @@ std::future<HTTPClient::Response> DefaultHTTPClient::get(const std::string& url,
         std::string full_url = detail::build_url_with_query(url, query);
         curl_easy_setopt(curl, CURLOPT_URL, full_url.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
-        detail::accept_compressed_response(curl);
+        detail::accept_compressed_response(curl, headers);
 
         struct curl_slist* header_list = detail::build_header_list(headers);
         if (header_list) {

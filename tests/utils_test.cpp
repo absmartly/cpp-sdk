@@ -114,10 +114,8 @@ TEST_CASE("SDK identity comes from the CMake project version", "[sdk-version]") 
 TEST_CASE("utf8_bytes returns the UTF-8 encoding of a string", "[utils][utf8]") {
     REQUIRE(utf8_bytes("") == std::vector<uint8_t>{});
     REQUIRE(utf8_bytes("test") == std::vector<uint8_t>{116, 101, 115, 116});
-    // "açb↓c": one-, two- and three-byte sequences.
     REQUIRE(utf8_bytes("a\xc3\xa7" "b\xe2\x86\x93" "c") ==
             std::vector<uint8_t>{97, 195, 167, 98, 226, 134, 147, 99});
-    // A four-byte sequence (U+1F600) and an embedded NUL are kept byte for byte.
     REQUIRE(utf8_bytes(std::string("\xf0\x9f\x98\x80\0x", 6)) ==
             std::vector<uint8_t>{240, 159, 152, 128, 0, 120});
 }
