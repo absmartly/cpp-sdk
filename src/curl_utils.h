@@ -2,7 +2,6 @@
 
 #include <curl/curl.h>
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -54,7 +53,8 @@ inline bool has_header(const std::map<std::string, std::string>& headers, const 
     for (const auto& [key, value] : headers) {
         if (key.size() == std::strlen(name) &&
             std::equal(key.begin(), key.end(), name, [](char a, char b) {
-                return std::tolower(static_cast<unsigned char>(a)) == b;
+                // ASCII folding: std::tolower follows the process locale (Turkish 'I').
+                return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b;
             })) {
             return true;
         }

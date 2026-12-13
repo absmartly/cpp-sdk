@@ -39,8 +39,9 @@
   (publish) are unchanged.
 - With the built-in clients, a context response whose `Content-Encoding`
   libcurl cannot decode (an unknown coding such as `compress`, or a body
-  labelled `gzip` that is not gzip) now loads as a failed context instead of
-  being parsed as-is. Affects only servers or proxies that mislabel the body;
+  labelled `gzip` that is not gzip) is no longer parsed as-is: on context
+  creation the context loads as failed, and an explicit `refresh()` throws
+  and keeps the previous context data. Affects only servers or proxies that mislabel the body;
   the Collector sends identity, gzip, br or zstd.
 - `X-Agent` is now `absmartly-cpp-sdk/1.3.0`; update export/dashboard `agent`
   filters that match the old exact `absmartly-cpp-sdk/1.2.0` value.

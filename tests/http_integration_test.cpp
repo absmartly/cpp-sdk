@@ -35,6 +35,7 @@
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <clocale>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -412,7 +413,6 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         const auto header = requests[0].headers.find("accept-encoding");
         const std::string accept = header == requests[0].headers.end() ? "" : header->second;
         CAPTURE(accept);
-        // Exactly the codings this libcurl decodes, and nothing else.
         std::vector<std::string> expected;
         if (libcurl_has_zlib()) {
             expected.push_back("deflate");
@@ -423,7 +423,12 @@ TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][h
         auto codings = advertised_codings(accept);
         std::sort(codings.begin(), codings.end());
         std::sort(expected.begin(), expected.end());
-        REQUIRE(codings == expected);
+        if (expected.empty()) {
+            // Decoder-less libcurl sends "identity" (7.68-8.17) or no header (8.18).
+            REQUIRE((codings.empty() || codings == std::vector<std::string>{"identity"}));
+        } else {
+            REQUIRE(codings == expected);
+        }
     }
 
     SECTION("a response without Content-Encoding still loads") {
@@ -561,5 +566,46 @@ TEST_CASE("Only an exact Range or Accept-Encoding header turns decoding off", "[
         auto requests = server.requests();
         REQUIRE(requests.size() == 1);
         REQUIRE(advertises(requests[0].headers.at("accept-encoding"), "gzip"));
+    }
+}
+
+TEST_CASE("Caller header names match in ASCII whatever the C locale", "[integration][http][compression]") {
+    // Turkish folds 'I' to a dotless i, so a locale-aware tolower misses "ACCEPT-ENCODING".
+    const auto locale = GENERATE(std::string("C"), std::string("tr_TR.UTF-8"));
+    CAPTURE(locale);
+    const char* previous = std::setlocale(LC_CTYPE, nullptr);
+    struct RestoreLocale {
+        std::string name;
+        ~RestoreLocale() { std::setlocale(LC_CTYPE, name.c_str()); }
+    } restore_locale{previous ? previous : "C"};
+    const bool locale_set = std::setlocale(LC_CTYPE, locale.c_str()) != nullptr;
+    REQUIRE((locale_set || locale != "C"));
+    if (std::getenv("ABSMARTLY_EXPECT_TR_LOCALE") != nullptr) {
+        REQUIRE(locale_set);
+    }
+
+    const std::string whole(kGzipBody.begin(), kGzipBody.end());
+    const auto name = GENERATE(std::string("ACCEPT-ENCODING"), std::string("RANGE"));
+    CAPTURE(name);
+    const std::map<std::string, std::string> headers =
+        name == "RANGE" ? std::map<std::string, std::string>{{name, "bytes=0-"}}
+                        : std::map<std::string, std::string>{{name, "gzip"}};
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    for (absmartly::HTTPClient* client : {static_cast<absmartly::HTTPClient*>(&sync_client),
+                                          static_cast<absmartly::HTTPClient*>(&async_client)}) {
+        LocalServer server;
+        server.serve_get(whole, "gzip");
+        server.start(1);
+        const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+
+        auto response = client->get(url, {}, headers).get();
+        REQUIRE(response.status_code == 200);
+        REQUIRE(std::string(response.content.begin(), response.content.end()) == whole);
+    }
+    // Without the Turkish locale installed this repeats the C case; CI installs it.
+    if (!locale_set) {
+        WARN("locale " << locale << " is not installed");
     }
 }
