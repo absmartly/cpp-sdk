@@ -20,7 +20,10 @@
 // dependency of the SDK itself, only on the client side).
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <absmartly/async_http_client.h>
+#include <absmartly/default_http_client.h>
 #include <absmartly/sdk.h>
 #include <absmartly/sdk_version.h>
 
@@ -29,9 +32,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <curl/curl.h>
+
+#include <algorithm>
+#include <clocale>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <sstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -107,9 +116,16 @@ bool read_request(int fd, CapturedRequest& out) {
 }
 
 void send_response(int fd, int status, const std::string& status_text,
-                   const std::string& body) {
+                   const std::string& body, const std::string& content_encoding = "",
+                   const std::string& content_range = "") {
     std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_text + "\r\n";
     resp += "Content-Type: application/json\r\n";
+    if (!content_encoding.empty()) {
+        resp += "Content-Encoding: " + content_encoding + "\r\n";
+    }
+    if (!content_range.empty()) {
+        resp += "Content-Range: " + content_range + "\r\n";
+    }
     resp += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     resp += "Connection: close\r\n\r\n";
     resp += body;
@@ -139,11 +155,21 @@ public:
     }
 
     ~LocalServer() {
-        if (listen_fd_ >= 0) ::close(listen_fd_);
+        // shutdown() wakes an accept() still waiting for a request that never came.
+        if (listen_fd_ >= 0) {
+            ::shutdown(listen_fd_, SHUT_RDWR);
+            ::close(listen_fd_);
+        }
         if (thread_.joinable()) thread_.join();
     }
 
     uint16_t port() const { return port_; }
+
+    void serve_get(std::string body, std::string content_encoding, std::string content_range = "") {
+        get_body_ = std::move(body);
+        get_content_encoding_ = std::move(content_encoding);
+        get_content_range_ = std::move(content_range);
+    }
 
     void start(int count) {
         thread_ = std::thread([this, count]() {
@@ -158,7 +184,12 @@ public:
                         requests_.push_back(req);
                     }
                     if (req.method == "GET") {
-                        send_response(client, 200, "OK", R"({"experiments":[]})");
+                        if (get_content_range_.empty()) {
+                            send_response(client, 200, "OK", get_body_, get_content_encoding_);
+                        } else {
+                            send_response(client, 206, "Partial Content", get_body_, get_content_encoding_,
+                                          get_content_range_);
+                        }
                     } else {
                         send_response(client, 200, "OK", "{}");
                     }
@@ -179,6 +210,9 @@ private:
     std::thread thread_;
     std::mutex mutex_;
     std::vector<CapturedRequest> requests_;
+    std::string get_body_ = R"({"experiments":[]})";
+    std::string get_content_encoding_;
+    std::string get_content_range_;
 };
 
 } // namespace
@@ -195,7 +229,9 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     client_config.application = "www";
     client_config.environment = "test";
 
-    auto sdk = absmartly::SDK::create_simple(client_config, absmartly::HTTPMode::async);
+    const auto mode = GENERATE(absmartly::HTTPMode::async, absmartly::HTTPMode::sync);
+    CAPTURE(mode == absmartly::HTTPMode::async ? "async" : "sync");
+    auto sdk = absmartly::SDK::create_simple(client_config, mode);
 
     absmartly::ContextConfig context_config;
     context_config.publish_delay = -1;
@@ -234,6 +270,7 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     REQUIRE(put.headers.at("x-application-version") == "0");
     REQUIRE(put.headers.at("x-agent") == std::string("absmartly-cpp-sdk/") + absmartly::SDK_VERSION);
     REQUIRE(put.headers.at("content-type").find("application/json") != std::string::npos);
+    REQUIRE(put.headers.count("accept-encoding") == 0);
 
     auto body = nlohmann::json::parse(put.body);
     REQUIRE(body.contains("hashed"));
@@ -248,4 +285,327 @@ TEST_CASE("Real HTTP client hits local server with the wire contract", "[integra
     REQUIRE(body["goals"][0]["name"] == "payment");
 
     REQUIRE(event.publishedAt > 0);
+}
+
+namespace {
+
+// kCompressedBody as gzip (gzip -9 -n) and as brotli (python brotli 1.2.1), so
+// every coding decodes to the same context.
+const std::string kCompressedBody =
+    R"({"experiments":[{"id":7,"name":"compressed","unitType":"user_id","iteration":1,"seedHi":0,"seedLo":0}]})";
+const std::vector<uint8_t> kGzipBody = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x25, 0xc8, 0x3b, 0x0a, 0x80, 0x30,
+    0x10, 0x05, 0xc0, 0xbb, 0xbc, 0x3a, 0x85, 0x56, 0xc2, 0x9e, 0xc0, 0xc2, 0xd2, 0x4e, 0x44, 0xc4,
+    0xbc, 0x62, 0x8b, 0x7c, 0xc8, 0x46, 0x50, 0xc4, 0xbb, 0xab, 0xd8, 0x0d, 0x73, 0x81, 0x47, 0x66,
+    0xd1, 0xc0, 0x58, 0x0d, 0x32, 0x5d, 0x50, 0x0f, 0xe9, 0x1c, 0xe2, 0x1a, 0x08, 0xc1, 0x96, 0x42,
+    0x2e, 0x34, 0xa3, 0x87, 0xc3, 0x1e, 0xb5, 0x8e, 0x67, 0xfe, 0x7e, 0x37, 0x96, 0x45, 0xbf, 0xd4,
+    0xca, 0xb2, 0x56, 0x4d, 0x11, 0xd2, 0x3a, 0x18, 0xe9, 0x7b, 0x85, 0x34, 0x3f, 0x87, 0xf4, 0xf2,
+    0x9e, 0xef, 0x07, 0x7d, 0x67, 0xa5, 0xf6, 0x67, 0x00, 0x00, 0x00};
+const std::vector<uint8_t> kBrotliBody = {
+    0x1b, 0x66, 0x00, 0x20, 0x8c, 0xd3, 0x1d, 0xf5, 0x63, 0x18, 0x64, 0x45, 0x08, 0xaa, 0x76, 0xe4,
+    0x0b, 0x54, 0x14, 0x68, 0x10, 0x58, 0xd3, 0x24, 0x77, 0xf0, 0x52, 0x50, 0xf6, 0xa9, 0xc3, 0xd2,
+    0xe7, 0x06, 0x07, 0x1c, 0x20, 0x07, 0x16, 0x06, 0x18, 0x68, 0x22, 0xe3, 0xc6, 0xf3, 0x1e, 0x63,
+    0x39, 0x13, 0x89, 0x6b, 0x26, 0xda, 0x27, 0x66, 0x12, 0x42, 0x0b, 0xe6, 0x0d, 0x9e, 0xd7, 0x63,
+    0x11, 0xf1, 0x71, 0x0e, 0x82, 0x81, 0xde, 0x21, 0x22, 0xbe, 0x0b, 0xf8, 0x1d, 0xd4, 0x78, 0xb6,
+    0x7a, 0xa0, 0x00, 0xe3, 0xfa, 0x35};
+
+std::vector<std::string> advertised_codings(const std::string& header) {
+    std::vector<std::string> codings;
+    std::istringstream items(header);
+    std::string item;
+    while (std::getline(items, item, ',')) {
+        size_t semi = item.find(';');
+        std::string params = semi == std::string::npos ? "" : item.substr(semi + 1);
+        std::string coding = item.substr(0, semi);
+        size_t b = coding.find_first_not_of(" \t");
+        size_t e = coding.find_last_not_of(" \t");
+        if (b == std::string::npos) continue;
+        coding = to_lower(coding.substr(b, e - b + 1));
+        size_t q = params.find("q=");
+        if (q != std::string::npos && std::stod(params.substr(q + 2)) == 0.0) continue;
+        codings.push_back(coding);
+    }
+    return codings;
+}
+
+bool advertises(const std::string& header, const std::string& coding) {
+    auto codings = advertised_codings(header);
+    return std::find(codings.begin(), codings.end(), coding) != codings.end();
+}
+
+bool libcurl_has(int feature) {
+    return (curl_version_info(CURLVERSION_NOW)->features & feature) != 0;
+}
+
+bool libcurl_has_zlib() {
+    return libcurl_has(CURL_VERSION_LIBZ);
+}
+
+// Feature bits are stable ABI, so headers older than the bit (brotli 7.57.0,
+// zstd 7.72.0) still ask the running, possibly newer, libcurl for it.
+#ifdef CURL_VERSION_BROTLI
+constexpr int kCurlVersionBrotli = CURL_VERSION_BROTLI;
+#else
+constexpr int kCurlVersionBrotli = 1 << 23;
+#endif
+#ifdef CURL_VERSION_ZSTD
+constexpr int kCurlVersionZstd = CURL_VERSION_ZSTD;
+#else
+constexpr int kCurlVersionZstd = 1 << 26;
+#endif
+static_assert(kCurlVersionBrotli == (1 << 23) && kCurlVersionZstd == (1 << 26),
+              "libcurl feature bits are ABI-stable");
+
+bool libcurl_has_brotli() {
+    return libcurl_has(kCurlVersionBrotli);
+}
+
+bool libcurl_has_zstd() {
+    return libcurl_has(kCurlVersionZstd);
+}
+
+// CI sets ABSMARTLY_EXPECT_BROTLI=1 so a libcurl without zlib or brotli fails
+// there instead of skipping the gzip or br cases.
+bool brotli_expected() {
+    const char* value = std::getenv("ABSMARTLY_EXPECT_BROTLI");
+    return value != nullptr && std::string(value) == "1";
+}
+
+std::unique_ptr<absmartly::Context> fetch_context(LocalServer& server, absmartly::HTTPMode mode) {
+    absmartly::ClientConfig client_config;
+    client_config.endpoint = "http://127.0.0.1:" + std::to_string(server.port());
+    client_config.api_key = "test-api-key";
+    client_config.application = "www";
+    client_config.environment = "test";
+
+    auto sdk = absmartly::SDK::create_simple(client_config, mode);
+
+    absmartly::ContextConfig context_config;
+    context_config.publish_delay = -1;
+    context_config.units = {{"user_id", "123456"}};
+
+    // The context retains the SDK's provider and publisher, and they retain the client.
+    auto ctx = sdk->create_context(context_config);
+    ctx->wait_until_ready();
+    return ctx;
+}
+
+} // namespace
+
+TEST_CASE("Context GET advertises and decodes gzip and brotli", "[integration][http][compression]") {
+    const auto mode = GENERATE(absmartly::HTTPMode::async, absmartly::HTTPMode::sync);
+    CAPTURE(mode == absmartly::HTTPMode::async ? "async" : "sync");
+
+    if (brotli_expected()) {
+        REQUIRE(libcurl_has_zlib());
+        REQUIRE(libcurl_has_brotli());
+    }
+
+    SECTION("Accept-Encoding lists the codings libcurl can decode") {
+        LocalServer server;
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+
+        auto requests = server.requests();
+        REQUIRE(requests.size() == 1);
+        REQUIRE(requests[0].method == "GET");
+        const auto header = requests[0].headers.find("accept-encoding");
+        const std::string accept = header == requests[0].headers.end() ? "" : header->second;
+        CAPTURE(accept);
+        std::vector<std::string> expected;
+        if (libcurl_has_zlib()) {
+            expected.push_back("deflate");
+            expected.push_back("gzip");
+        }
+        if (libcurl_has_brotli()) expected.push_back("br");
+        if (libcurl_has_zstd()) expected.push_back("zstd");
+        auto codings = advertised_codings(accept);
+        std::sort(codings.begin(), codings.end());
+        std::sort(expected.begin(), expected.end());
+        if (expected.empty()) {
+            // Decoder-less libcurl sends "identity" (7.68-8.17) or no header (8.18).
+            REQUIRE((codings.empty() || codings == std::vector<std::string>{"identity"}));
+        } else {
+            REQUIRE(codings == expected);
+        }
+    }
+
+    SECTION("a response without Content-Encoding still loads") {
+        LocalServer server;
+        server.serve_get(kCompressedBody, "");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE_FALSE(ctx->is_failed());
+        REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+
+    SECTION("a response libcurl cannot decode loads as a failed context") {
+        if (!libcurl_has_zlib() && !libcurl_has_brotli() && !libcurl_has_zstd()) {
+            SKIP("libcurl has no decoders, so it requests no coding and passes every body through");
+        }
+        LocalServer server;
+        server.serve_get(kCompressedBody, "compress");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE(ctx->is_failed());
+    }
+
+    SECTION("a gzip response is decoded") {
+        if (!libcurl_has_zlib()) {
+            SKIP("libcurl was built without zlib, so gzip is neither advertised nor decoded");
+        }
+        LocalServer server;
+        server.serve_get(std::string(kGzipBody.begin(), kGzipBody.end()), "gzip");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE_FALSE(ctx->is_failed());
+        REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+
+    SECTION("a br response is decoded") {
+        if (!libcurl_has_brotli()) {
+            SKIP("libcurl was built without brotli, so br is neither advertised nor decoded");
+        }
+        LocalServer server;
+        server.serve_get(std::string(kBrotliBody.begin(), kBrotliBody.end()), "br");
+        server.start(1);
+        auto ctx = fetch_context(server, mode);
+        REQUIRE(ctx->is_ready());
+        REQUIRE_FALSE(ctx->is_failed());
+        REQUIRE(ctx->experiments() == std::vector<std::string>{"compressed"});
+    }
+}
+
+TEST_CASE("Only the context GET asks for a compressed response", "[integration][http][compression]") {
+    LocalServer server;
+    server.start(3);
+    const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+    const std::vector<uint8_t> body = {'{', '}'};
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    REQUIRE(sync_client.post(url, {}, {}, body).get().status_code == 200);
+    REQUIRE(async_client.post(url, {}, {}, body).get().status_code == 200);
+    REQUIRE(async_client.put(url, {}, {}, body).get().status_code == 200);
+
+    auto requests = server.requests();
+    REQUIRE(requests.size() == 3);
+    for (const auto& request : requests) {
+        CAPTURE(request.method);
+        REQUIRE(request.method != "GET");
+        REQUIRE(request.headers.count("accept-encoding") == 0);
+    }
+}
+
+TEST_CASE("A GET with its own Range or Accept-Encoding gets the encoded bytes", "[integration][http][compression]") {
+    using Headers = std::map<std::string, std::string>;
+    // bytes 20-59 of the gzip body: not decodable on their own.
+    const std::string slice(kGzipBody.begin() + 20, kGzipBody.begin() + 60);
+    const std::string whole(kGzipBody.begin(), kGzipBody.end());
+    const auto headers = GENERATE(Headers{{"Range", "bytes=20-59"}}, Headers{{"range", "bytes=20-59"}},
+                                  Headers{{"Range", "bytes=20-59"}, {"Accept-Encoding", "gzip"}},
+                                  Headers{{"Accept-Encoding", "gzip"}}, Headers{{"accept-encoding", "gzip"}});
+    const bool ranged = headers.size() == 2 || headers.begin()->first == "Range" || headers.begin()->first == "range";
+    const bool caller_encoding = headers.size() == 2 || !ranged;
+    CAPTURE(headers.begin()->first, headers.size());
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    for (absmartly::HTTPClient* client : {static_cast<absmartly::HTTPClient*>(&sync_client),
+                                          static_cast<absmartly::HTTPClient*>(&async_client)}) {
+        LocalServer server;
+        if (ranged) {
+            server.serve_get(slice, "gzip", "bytes 20-59/" + std::to_string(kGzipBody.size()));
+        } else {
+            server.serve_get(whole, "gzip");
+        }
+        server.start(1);
+        const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+
+        auto response = client->get(url, {}, headers).get();
+        CAPTURE(response.status_message);
+        REQUIRE(response.status_code == (ranged ? 206 : 200));
+        REQUIRE(std::string(response.content.begin(), response.content.end()) == (ranged ? slice : whole));
+
+        auto requests = server.requests();
+        REQUIRE(requests.size() == 1);
+        if (caller_encoding) {
+            REQUIRE(requests[0].headers.at("accept-encoding") == "gzip");
+        } else {
+            REQUIRE(requests[0].headers.count("accept-encoding") == 0);
+        }
+    }
+}
+
+TEST_CASE("Only an exact Range or Accept-Encoding header turns decoding off", "[integration][http][compression]") {
+    using Headers = std::map<std::string, std::string>;
+    const auto headers = GENERATE(Headers{{"If-Range", "\"etag\""}}, Headers{{"X-Range", "bytes=20-59"}},
+                                  Headers{{"X-Accept-Encoding", "gzip"}});
+    CAPTURE(headers.begin()->first);
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    for (absmartly::HTTPClient* client : {static_cast<absmartly::HTTPClient*>(&sync_client),
+                                          static_cast<absmartly::HTTPClient*>(&async_client)}) {
+        if (!libcurl_has_zlib()) {
+            SKIP("libcurl was built without zlib, so gzip is neither advertised nor decoded");
+        }
+        LocalServer server;
+        server.serve_get(std::string(kGzipBody.begin(), kGzipBody.end()), "gzip");
+        server.start(1);
+        const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+
+        auto response = client->get(url, {}, headers).get();
+        REQUIRE(response.status_code == 200);
+        REQUIRE(std::string(response.content.begin(), response.content.end()) == kCompressedBody);
+
+        auto requests = server.requests();
+        REQUIRE(requests.size() == 1);
+        REQUIRE(advertises(requests[0].headers.at("accept-encoding"), "gzip"));
+    }
+}
+
+TEST_CASE("Caller header names match in ASCII whatever the C locale", "[integration][http][compression]") {
+    // Turkish folds 'I' to a dotless i, so a locale-aware tolower misses "ACCEPT-ENCODING".
+    const auto locale = GENERATE(std::string("C"), std::string("tr_TR.UTF-8"));
+    CAPTURE(locale);
+    const char* previous = std::setlocale(LC_CTYPE, nullptr);
+    struct RestoreLocale {
+        std::string name;
+        ~RestoreLocale() { std::setlocale(LC_CTYPE, name.c_str()); }
+    } restore_locale{previous ? previous : "C"};
+    const bool locale_set = std::setlocale(LC_CTYPE, locale.c_str()) != nullptr;
+    REQUIRE((locale_set || locale != "C"));
+    if (std::getenv("ABSMARTLY_EXPECT_TR_LOCALE") != nullptr) {
+        REQUIRE(locale_set);
+    }
+
+    const std::string whole(kGzipBody.begin(), kGzipBody.end());
+    const auto name = GENERATE(std::string("ACCEPT-ENCODING"), std::string("RANGE"));
+    CAPTURE(name);
+    const std::map<std::string, std::string> headers =
+        name == "RANGE" ? std::map<std::string, std::string>{{name, "bytes=0-"}}
+                        : std::map<std::string, std::string>{{name, "gzip"}};
+
+    absmartly::DefaultHTTPClient sync_client;
+    absmartly::AsyncHTTPClient async_client;
+    for (absmartly::HTTPClient* client : {static_cast<absmartly::HTTPClient*>(&sync_client),
+                                          static_cast<absmartly::HTTPClient*>(&async_client)}) {
+        LocalServer server;
+        server.serve_get(whole, "gzip");
+        server.start(1);
+        const std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/context";
+
+        auto response = client->get(url, {}, headers).get();
+        REQUIRE(response.status_code == 200);
+        REQUIRE(std::string(response.content.begin(), response.content.end()) == whole);
+    }
+    // Without the Turkish locale installed this repeats the C case; CI installs it.
+    if (!locale_set) {
+        WARN("locale " << locale << " is not installed");
+    }
 }

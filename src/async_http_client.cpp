@@ -65,6 +65,7 @@ std::future<HTTPClient::Response> AsyncHTTPClient::get(
 
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_HTTPGET, 1L);
+    detail::accept_compressed_response(easy, headers);
 
     return enqueue(easy, detail::build_url_with_query(url, query), detail::build_header_list(headers), {});
 }

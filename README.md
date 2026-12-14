@@ -598,6 +598,14 @@ backend can report which SDK versions your applications use. The version is
 the CMake project version, also available as `absmartly::SDK_VERSION` from
 `<absmartly/sdk_version.h>`.
 
+### Compressed Context Downloads
+
+The built-in HTTP clients (`HTTPMode::async` and `HTTPMode::sync`) send
+`Accept-Encoding` on the context fetch with every content coding the linked
+libcurl can decode, and decode the response. gzip needs libcurl with zlib and
+br needs libcurl with brotli; check with `curl-config --features`. A custom
+`HTTPClient` decides its own encoding.
+
 ### Custom Assignments
 
 ```cpp

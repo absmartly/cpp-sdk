@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.3.0 (unreleased)
+
+### Added
+
+- `absmartly::utf8_bytes(const std::string&)` in `absmartly/hashing.h`: the
+  UTF-8 bytes `hash_unit` hashes, matching the other SDKs' `utf8Bytes` helper.
+  Additive; no existing signature changes.
+
+### Fixed
+
+- The context fetch (`GET <endpoint>/context`) now asks for a compressed
+  response and decodes it, with both `DefaultHTTPClient` (`HTTPMode::sync`) and
+  `AsyncHTTPClient` (`HTTPMode::async`, the default). The request sends
+  `Accept-Encoding` with every coding the linked libcurl decodes (gzip and
+  deflate with zlib, br with brotli, zstd with zstd; for example
+  `deflate, gzip, br, zstd`), and libcurl decodes the matching
+  `Content-Encoding`. Until now no `Accept-Encoding` was sent, so the
+  Collector returned the full uncompressed context (about 1.5 MB on a
+  441-experiment tenant against about 420 KB as gzip and 321 KB as br), and a
+  proxy that compressed anyway made the context load as failed. Responses
+  without `Content-Encoding` load exactly as before. Who is affected: every
+  application using the SDK's built-in HTTP clients (smaller, faster context
+  downloads). Applications that supply their own `HTTPClient` see no change.
+  No new dependency: br is decoded only when the system libcurl was built with
+  brotli (Debian/Ubuntu `libcurl4`, Fedora and Homebrew curl are); otherwise
+  br is simply not advertised.
+
+### Changed
+
+- `DefaultHTTPClient::get` and `AsyncHTTPClient::get` now send
+  `Accept-Encoding` and return the decoded body (see Fixed); the SDK uses
+  `get()` only for the context fetch. A `get()` whose headers include its own
+  `Accept-Encoding` or a `Range` is sent and returned exactly as in 1.2.0 (the
+  encoded bytes, so a byte range of a compressed body stays the requested
+  slice). Code that calls `get()` directly without those headers and
+  decompressed the response itself must stop doing so. `put()` and `post()`
+  (publish) are unchanged.
+- With the built-in clients, a context response whose `Content-Encoding`
+  libcurl cannot decode (an unknown coding such as `compress`, or a body
+  labelled `gzip` that is not gzip) is no longer parsed as-is: on context
+  creation the context loads as failed, and an explicit `refresh()` throws
+  and keeps the previous context data. Affects only servers or proxies that mislabel the body;
+  the Collector sends identity, gzip, br or zstd.
+- `X-Agent` is now `absmartly-cpp-sdk/1.3.0`; update export/dashboard `agent`
+  filters that match the old exact `absmartly-cpp-sdk/1.2.0` value.
+
 ## 1.2.0 (2026-12-10)
 
 ### Added

@@ -54,6 +54,10 @@ std::string base64url_no_padding(const uint8_t* data, size_t len) {
     return result;
 }
 
+std::vector<uint8_t> utf8_bytes(const std::string& value) {
+    return std::vector<uint8_t>(value.begin(), value.end());
+}
+
 std::string hash_unit(const std::string& unit) {
     auto raw = md5_raw(unit);
     return base64url_no_padding(raw.data(), raw.size());

@@ -16,7 +16,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ libcurl4-openssl-dev
+          sudo apt-get install -y cmake g++ libcurl4-openssl-dev locales
+          sudo locale-gen tr_TR.UTF-8
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DABSMARTLY_BUILD_TESTS=ON
@@ -25,6 +26,10 @@ jobs:
         run: cmake --build build --parallel
 
       - name: Test
+        # The runner's libcurl is built with brotli, so the br context-fetch cases must run, not skip.
+        env:
+          ABSMARTLY_EXPECT_BROTLI: "1"
+          ABSMARTLY_EXPECT_TR_LOCALE: "1"
         run: ctest --test-dir build --output-on-failure
 
       - name: Package
@@ -70,7 +75,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ libcurl4-openssl-dev
+          sudo apt-get install -y cmake g++ libcurl4-openssl-dev locales
+          sudo locale-gen tr_TR.UTF-8
 
       - name: Configure
         run: >-
@@ -81,4 +87,7 @@ jobs:
         run: cmake --build build --parallel --target absmartly_tests
 
       - name: Test
+        env:
+          ABSMARTLY_EXPECT_BROTLI: "1"
+          ABSMARTLY_EXPECT_TR_LOCALE: "1"
         run: build/tests/absmartly_tests

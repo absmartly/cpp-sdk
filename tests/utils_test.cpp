@@ -110,3 +110,12 @@ TEST_CASE("SDK identity comes from the CMake project version", "[sdk-version]") 
     REQUIRE(std::string(absmartly::SDK_VERSION) == ABSMARTLY_PROJECT_VERSION);
     REQUIRE(std::string(absmartly::SDK_AGENT) == std::string("absmartly-cpp-sdk/") + ABSMARTLY_PROJECT_VERSION);
 }
+
+TEST_CASE("utf8_bytes returns the UTF-8 encoding of a string", "[utils][utf8]") {
+    REQUIRE(utf8_bytes("") == std::vector<uint8_t>{});
+    REQUIRE(utf8_bytes("test") == std::vector<uint8_t>{116, 101, 115, 116});
+    REQUIRE(utf8_bytes("a\xc3\xa7" "b\xe2\x86\x93" "c") ==
+            std::vector<uint8_t>{97, 195, 167, 98, 226, 134, 147, 99});
+    REQUIRE(utf8_bytes(std::string("\xf0\x9f\x98\x80\0x", 6)) ==
+            std::vector<uint8_t>{240, 159, 152, 128, 0, 120});
+}

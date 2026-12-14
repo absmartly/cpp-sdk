@@ -1,7 +1,9 @@
 #pragma once
 
 #include <curl/curl.h>
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -45,6 +47,31 @@ inline curl_slist* build_header_list(const std::map<std::string, std::string>& h
         list = curl_slist_append(list, header.c_str());
     }
     return list;
+}
+
+inline bool has_header(const std::map<std::string, std::string>& headers, const char* name) {
+    for (const auto& [key, value] : headers) {
+        if (key.size() == std::strlen(name) &&
+            std::equal(key.begin(), key.end(), name, [](char a, char b) {
+                // ASCII folding: std::tolower follows the process locale (Turkish 'I').
+                return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b;
+            })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Advertises in Accept-Encoding, and transparently decodes, every content coding
+// this libcurl was built with (gzip and deflate with zlib, br with brotli, zstd
+// with zstd). A response without Content-Encoding is passed through unchanged.
+// A caller that sends its own Accept-Encoding or a Range gets the encoded bytes
+// as before: a byte range of an encoded body cannot be decoded on its own.
+inline void accept_compressed_response(CURL* curl, const std::map<std::string, std::string>& headers) {
+    if (has_header(headers, "accept-encoding") || has_header(headers, "range")) {
+        return;
+    }
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 }
 
 inline size_t write_callback(char* ptr, size_t size, size_t nmemb, void* userdata) {
