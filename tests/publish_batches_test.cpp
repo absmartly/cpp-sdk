@@ -319,7 +319,8 @@ TEST_CASE_METHOD(PublishFixture, "A forwarding override keeps its single request
     };
     auto custom = std::make_shared<Forward>(client);
     Context ctx(ContextConfig{}, ContextData{}, nullptr, custom);
-    http->statuses = {401};
+    SECTION("Unauthorized") { http->statuses = {401}; }
+    SECTION("Payload too large") { http->statuses = {413}; }
     for (int i = 0; i < 9001; ++i) ctx.track("g");
     REQUIRE(ctx.publish().goals.size() == 9001);
     REQUIRE(http->names.size() == 1);
