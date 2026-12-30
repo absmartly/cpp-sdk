@@ -459,3 +459,20 @@ TEST_CASE_METHOD(PublishFixture, "Batch rejections cannot starve a goal behind f
         CHECK(std::count(accepted.begin(), accepted.end(), "old goal") == 1);
     }
 }
+
+TEST_CASE_METHOD(PublishFixture, "A first rejection at the request limit gives goals a turn", "[batches][budget]") {
+    for (int i = 0; i < 300; ++i) context.set_unit(std::to_string(i), "user");
+    context.track("goal");
+    http->on_put = [&] {
+        const auto& names = http->names.back();
+        http->statuses.push_back(names.size() > 1 && names.back() == "goal" ? 413 : 200);
+    };
+    for (int i = 0; i < 961; ++i) context.treatment(std::to_string(i));
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->names.size() == 33);
+    REQUIRE(context.pending() == 2);
+    for (int i = 961; i < 1921; ++i) context.treatment(std::to_string(i));
+    context.publish();
+    CHECK(http->names.at(33) == std::vector<std::string>{"goal"});
+    CHECK(context.pending() == 0);
+}

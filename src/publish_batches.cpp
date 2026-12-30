@@ -91,7 +91,7 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
                 if (retrying) {
                     queue.count -= end - start;
                     if (queue.first < queue.end) queue.end -= end - start;
-                } else if (remote_failure) {
+                } else {
                     deferred.fresh_goals_first = end <= exposures;
                 }
                 if (rejected) batch_limit = limit;
