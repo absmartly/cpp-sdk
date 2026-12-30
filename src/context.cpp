@@ -1,5 +1,4 @@
 #include "absmartly/context.h"
-#include "absmartly/default_context_publisher.h"
 #include "publish_batches.h"
 #include "absmartly/errors.h"
 #include "clock.h"
@@ -10,7 +9,6 @@
 #include <chrono>
 #include <cmath>
 #include <iterator>
-#include <typeinfo>
 
 namespace absmartly {
 
@@ -573,20 +571,18 @@ PublishEvent Context::flush() {
     pending_ = 0;
 
     if (event_publisher_) {
+        PublishEvent confirmed;
+        auto deferred = std::exchange(deferred_publish_, {});
         auto requeue = [&]() {
+            deferred_publish_ = deferred;
             pending_ += static_cast<int>(event.exposures.size() + event.goals.size());
             prepend_all(exposures_, event.exposures);
             prepend_all(goals_, event.goals);
+            if (!confirmed.exposures.empty() || !confirmed.goals.empty()) emit_event("publish", confirmed);
         };
 
         try {
-            auto& publisher = *event_publisher_;
-            if (typeid(publisher) == typeid(DefaultContextPublisher)) {
-                internal::publish_batches(publisher, event);
-            } else {
-                auto future = publisher.publish(event);
-                if (future.valid()) future.get();
-            }
+            internal::publish_pending(*event_publisher_, event, confirmed, deferred);
         } catch (const std::exception& e) {
             requeue();
             emit_event("error", {{"message", e.what()}});
@@ -598,7 +594,8 @@ PublishEvent Context::flush() {
         }
     }
 
-    if (event_handler_) emit_event("publish", event);
+    nlohmann::json pub_data = event;
+    emit_event("publish", pub_data);
 
     return event;
 }

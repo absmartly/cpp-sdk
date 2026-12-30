@@ -1,6 +1,7 @@
 #include <absmartly/context.h>
 #include <absmartly/default_context_publisher.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <deque>
 #include <functional>
 
@@ -107,8 +108,13 @@ TEST_CASE_METHOD(PublishFixture, "Repeated remote single rejections stop the flu
     REQUIRE_THROWS(context.publish());
     REQUIRE(http->sizes.size() == 4);
     REQUIRE(context.pending() == 4);
+    http->statuses = {200, 413, 413, 413};
+    context.track("new");
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->names.at(4) == std::vector<std::string>{"2", "3", "new"});
+    REQUIRE(context.pending() == 2);
     context.publish();
-    REQUIRE(http->names.back().size() == 4);
+    REQUIRE(http->names.back() == std::vector<std::string>{"0", "1"});
 }
 
 TEST_CASE_METHOD(PublishFixture, "Oversized events stay pending while a large singleton fits", "[batches]") {
@@ -159,4 +165,99 @@ TEST_CASE_METHOD(PublishFixture, "A custom publisher keeps its single request co
     REQUIRE(ctx.pending() == 9001);
     ctx.publish();
     REQUIRE(custom->counts == std::vector<size_t>{9001, 9001});
+}
+
+TEST_CASE_METHOD(PublishFixture, "Intermittent successes never reset the HTTP 413 recovery budget", "[batches]") {
+    for (int i = 0; i < 1000; ++i) context.track(std::to_string(i));
+    for (int i = 0; i < 4; ++i) {
+        http->statuses.insert(http->statuses.end(), 11, 413);
+        http->statuses.push_back(200);
+    }
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->sizes.size() == 33);
+    REQUIRE(context.pending() == 998);
+    http->statuses.clear();
+    context.publish();
+    REQUIRE(http->names.at(33).size() == 996);
+    REQUIRE(http->names.at(33).front() == "4");
+    REQUIRE(http->names.back() == std::vector<std::string>{"0", "2"});
+    REQUIRE(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Successful batches have no recovery cap", "[batches]") {
+    for (int i = 0; i < 300; ++i) context.set_unit(std::to_string(i), "user");
+    for (int i = 0; i < 1000; ++i) context.track("goal");
+    context.publish();
+    REQUIRE(http->sizes.size() == 34);
+    REQUIRE(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Accepted goals between rejections reach the logger", "[batches]") {
+    struct Log : ContextEventLogger {
+        std::vector<std::string> events;
+        std::vector<std::string> goals;
+        void handle_event(Context&, const std::string& type, const nlohmann::json& data) override {
+            if (type == "publish" || type == "error") events.push_back(type);
+            if (type == "publish") {
+                for (const auto& goal : data.at("goals")) goals.push_back(goal.at("name"));
+            }
+        }
+    };
+    auto log = std::make_shared<Log>();
+    Context ctx(ContextConfig{}, ContextData{}, log, std::make_shared<DefaultContextPublisher>(client));
+    http->statuses = {413, 413, 413, 200, 413, 413, 200};
+    for (auto name : {"bad1", "good1", "bad2", "good2"}) ctx.track(name);
+    REQUIRE_THROWS(ctx.publish());
+    REQUIRE(ctx.pending() == 2);
+    REQUIRE(http->names.at(4) == std::vector<std::string>{"bad2", "good2"});
+    REQUIRE(log->events == std::vector<std::string>{"publish", "error"});
+    REQUIRE(log->goals == std::vector<std::string>{"good1", "good2"});
+    ctx.publish();
+    REQUIRE(log->events == std::vector<std::string>{"publish", "error", "publish"});
+    REQUIRE(log->goals == std::vector<std::string>{"good1", "good2", "bad1", "bad2"});
+}
+
+TEST_CASE_METHOD(PublishFixture, "An interrupted retry leaves every previous rejection deferred", "[batches]") {
+    for (int count : {4, 4, 3, 2}) {
+        http->statuses.insert(http->statuses.end(), count, 413);
+        http->statuses.push_back(200);
+        context.track("bad");
+        context.track("good");
+    }
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(context.pending() == 4);
+    http->statuses = {413, 413, 413, 413};
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(context.pending() == 4);
+    context.track("fresh");
+    http->statuses = {200, 413, 413, 413, 413};
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->names.at(21) == std::vector<std::string>{"fresh"});
+    REQUIRE(context.pending() == 4);
+    context.publish();
+    REQUIRE(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Rejected exposures and goals resume independently", "[batches]") {
+    http->statuses = {413, 413, 413, 413, 200, 200, 401};
+    context.treatment("missing");
+    for (auto name : {"bad", "one", "two"}) context.track(name);
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(context.pending() == 4);
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(context.pending() == 1);
+    context.publish();
+    REQUIRE(http->names.at(4) == std::vector<std::string>{"one", "two"});
+    REQUIRE(http->names.at(5) == std::vector<std::string>{"missing"});
+    REQUIRE(http->names.at(6) == std::vector<std::string>{"bad"});
+    REQUIRE(http->names.at(7) == std::vector<std::string>{"bad"});
+    REQUIRE(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Oversized shared metadata keeps the whole queue", "[batches]") {
+    context.set_attribute("shared", std::string(10 * mib, 'x'));
+    context.track("g");
+    REQUIRE_THROWS_WITH(context.publish(), "Publish metadata exceeds the collector size limit");
+    REQUIRE(context.pending() == 1);
+    REQUIRE(http->sizes.empty());
 }

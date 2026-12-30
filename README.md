@@ -651,15 +651,15 @@ context.track("page_view");
 
 ### Publishing Pending Data
 
-Sometimes it is necessary to ensure all events have been published to the A/B Smartly collector, before proceeding. You can explicitly call the `publish()` method, which returns a `PublishEvent` containing all pending data.
+Sometimes it is necessary to ensure all events have been published to the A/B Smartly collector, before proceeding. You can explicitly call the `publish()` method, which returns a `PublishEvent` containing all pending data on success.
 
 ```cpp
 absmartly::PublishEvent event = context.publish();
 ```
 
-The default context publisher sends sequential requests targeting 9 MiB of UTF-8 JSON and 9,000 messages after unit expansion. A single event can use up to 10 MiB including shared attributes. HTTP 413 triggers smaller requests. A rejected event stays pending while other events can proceed. Two consecutive single-event HTTP 413 responses stop the attempt.
+The default context publisher sends sequential requests targeting 9 MiB of UTF-8 JSON and 9,000 messages after unit expansion. A single event can use up to 10 MiB including shared attributes. HTTP 413 triggers smaller requests. A rejected event stays pending while other events can proceed. After the first HTTP 413, the publisher makes up to 32 more batch attempts. Two consecutive single-event HTTP 413 responses stop it sooner. The next publish tries untested events before previously rejected ones.
 
-On failure, `publish()` emits an `error` event and rethrows. A later `publish()` or `finalize()` retries only unconfirmed events. A failed `finalize()` leaves the context open. Custom publishers still receive all pending events in one call.
+On partial success, the logger receives a `publish` event for the confirmed events. On failure, `publish()` emits an `error` event and rethrows. A later `publish()` or `finalize()` retries only unconfirmed events. A failed `finalize()` leaves the context open. Custom publishers still receive all pending events in one call.
 
 ### Finalizing
 
@@ -724,7 +724,7 @@ absmartly::Context context(config, data, handler);
 | `error`    | `Context` receives an error                                | JSON object with error details         |
 | `ready`    | `Context` is constructed and ready                         | JSON with experiment list              |
 | `refresh`  | `Context::refresh()` method succeeds                       | JSON with updated experiment list      |
-| `publish`  | `Context::publish()` method succeeds                       | `PublishEvent` serialized as JSON      |
+| `publish`  | A publish confirms some or all pending events             | Confirmed `PublishEvent` as JSON      |
 | `exposure` | `Context::treatment()` succeeds on first exposure          | `Exposure` serialized as JSON          |
 | `goal`     | `Context::track()` method succeeds                         | `GoalAchievement` serialized as JSON   |
 | `finalize` | `Context::finalize()` method succeeds the first time       | empty JSON                             |

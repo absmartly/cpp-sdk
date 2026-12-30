@@ -10,12 +10,16 @@ namespace {
 constexpr size_t target_bytes = 9 * 1024 * 1024;
 constexpr size_t max_bytes = 10 * 1024 * 1024;
 constexpr size_t max_messages = 9000;
+constexpr size_t max_recovery_attempts = 32;
 
 template <class T>
-void retain_pending(std::vector<T>& events, const std::vector<bool>& accepted, size_t offset) {
+void retain_pending(std::vector<T>& events, std::vector<T>& confirmed, const std::vector<bool>& accepted, size_t offset) {
     size_t kept = 0;
     for (size_t i = 0; i < events.size(); ++i) {
-        if (accepted[offset + i]) continue;
+        if (accepted[offset + i]) {
+            confirmed.push_back(std::move(events[i]));
+            continue;
+        }
         if (kept != i) events[kept] = std::move(events[i]);
         ++kept;
     }
@@ -24,7 +28,8 @@ void retain_pending(std::vector<T>& events, const std::vector<bool>& accepted, s
 
 }
 
-void publish_batches(ContextPublisher& publisher, PublishEvent& event) {
+void publish_batches(Client& client, PublishEvent& event, PublishEvent& confirmed,
+                     std::pair<size_t, size_t>& deferred) {
     const size_t exposures = event.exposures.size();
     const size_t total = exposures + event.goals.size();
     const size_t limit = std::max<size_t>(1, max_messages / std::max<size_t>(1, event.units.size()));
@@ -36,13 +41,15 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event) {
     std::exception_ptr failure;
     size_t batch_limit = limit;
     size_t rejected = 0;
-    try {
-        for (size_t start = 0; start < total;) {
+    std::exception_ptr remote_failure;
+    size_t remaining = max_recovery_attempts;
+    auto send_range = [&](size_t start, size_t stop, bool retrying = false) {
+        while (start < stop) {
             batch.exposures.clear();
             batch.goals.clear();
             size_t bytes = envelope;
             size_t end = start;
-            while (end < total && end - start < batch_limit) {
+            while (end < stop && end - start < batch_limit) {
                 const bool exposure = end < exposures;
                 const size_t item_size = exposure ? nlohmann::json(event.exposures[end]).dump().size()
                                                   : nlohmann::json(event.goals[end - exposures]).dump().size();
@@ -52,12 +59,18 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event) {
                 ++end;
             }
 
+            auto& rejected_prefix = start < exposures ? deferred.first : deferred.second;
             if (bytes > max_bytes) {
+                if (!retrying) ++rejected_prefix;
                 failure = std::make_exception_ptr(PayloadTooLarge("Publish event exceeds the collector size limit"));
                 start = end;
                 continue;
             }
 
+            if (remote_failure) {
+                if (!remaining) std::rethrow_exception(remote_failure);
+                --remaining;
+            }
             if (start < exposures) {
                 batch.exposures.assign(event.exposures.begin() + start, event.exposures.begin() + std::min(exposures, end));
             }
@@ -66,24 +79,43 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event) {
                                    event.goals.begin() + (end - exposures));
             }
             try {
-                publisher.publish(batch).get();
+                client.publish(batch).get();
                 std::fill(accepted.begin() + start, accepted.begin() + end, true);
+                if (retrying) rejected_prefix -= end - start;
                 if (rejected) batch_limit = limit;
                 rejected = 0;
             } catch (const PayloadTooLarge&) {
+                remote_failure = std::current_exception();
                 if (end - start > 1) {
                     batch_limit = (end - start + 1) / 2;
                     continue;
                 }
-                failure = std::current_exception();
+                failure = remote_failure;
+                if (!retrying) ++rejected_prefix;
                 if (++rejected >= 2) throw;
             }
             start = end;
         }
+    };
+
+    const auto [previous_exposures, previous_goals] = deferred;
+    try {
+        if (previous_goals) {
+            send_range(previous_exposures, exposures);
+            send_range(exposures + previous_goals, total);
+        } else {
+            send_range(previous_exposures, total);
+        }
+        send_range(0, previous_exposures, true);
+        send_range(exposures, exposures + previous_goals, true);
         if (failure) std::rethrow_exception(failure);
     } catch (...) {
-        retain_pending(event.exposures, accepted, 0);
-        retain_pending(event.goals, accepted, exposures);
+        confirmed.hashed = batch.hashed;
+        confirmed.publishedAt = batch.publishedAt;
+        confirmed.units = std::move(batch.units);
+        confirmed.attributes = std::move(batch.attributes);
+        retain_pending(event.exposures, confirmed.exposures, accepted, 0);
+        retain_pending(event.goals, confirmed.goals, accepted, exposures);
         throw;
     }
 }

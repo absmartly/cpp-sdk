@@ -304,6 +304,7 @@ private:
     mutable unsigned long long switchback_lookups_ = 0;
     // treatment() and variable_value() calls in progress, re-entrant ones included.
     int call_depth_ = 0;
+    std::pair<size_t, size_t> deferred_publish_;
 
 };
 
