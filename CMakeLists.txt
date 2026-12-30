@@ -23,6 +23,7 @@ add_library(absmartly-sdk
   src/switchback.cpp
   src/context_switchback.cpp
   src/client.cpp
+  src/publish_batches.cpp
   src/default_context_data_provider.cpp
   src/default_context_publisher.cpp
   src/sdk.cpp

@@ -655,12 +655,11 @@ Sometimes it is necessary to ensure all events have been published to the A/B Sm
 
 ```cpp
 absmartly::PublishEvent event = context.publish();
-// Serialize and send event to the A/B Smartly collector
-nlohmann::json event_json = event;
-send_to_collector(event_json.dump());
 ```
 
-If the context has a `ContextPublisher` and it fails (throws, or returns a failed future), `publish()` emits an `error` event and rethrows. The events stay pending, so a later `publish()` or `finalize()` retries them. A failed `finalize()` leaves the context open.
+The default context publisher sends sequential requests targeting 9 MiB of UTF-8 JSON and 9,000 messages after unit expansion. A single event can use up to 10 MiB including shared attributes. HTTP 413 triggers smaller requests. A rejected event stays pending while other events can proceed. Two consecutive single-event HTTP 413 responses stop the attempt.
+
+On failure, `publish()` emits an `error` event and rethrows. A later `publish()` or `finalize()` retries only unconfirmed events. A failed `finalize()` leaves the context open. Custom publishers still receive all pending events in one call.
 
 ### Finalizing
 

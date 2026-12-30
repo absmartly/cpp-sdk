@@ -25,6 +25,7 @@ add_executable(absmartly_tests
   http_integration_test.cpp
   shared_variable_key_test.cpp
   client_test.cpp
+  publish_batches_test.cpp
 )
 
 target_link_libraries(absmartly_tests PRIVATE absmartly-sdk Catch2::Catch2WithMain)

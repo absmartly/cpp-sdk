@@ -1,0 +1,162 @@
+#include <absmartly/context.h>
+#include <absmartly/default_context_publisher.h>
+#include <catch2/catch_test_macros.hpp>
+#include <deque>
+#include <functional>
+
+using namespace absmartly;
+
+namespace {
+
+constexpr size_t mib = 1024 * 1024;
+
+struct Collector : HTTPClient {
+    std::deque<int> statuses;
+    std::vector<size_t> sizes;
+    std::vector<std::vector<std::string>> names;
+    std::function<void()> on_put;
+
+    std::future<Response> get(const std::string&, const std::map<std::string, std::string>&,
+                              const std::map<std::string, std::string>&) override {
+        throw std::logic_error("Unexpected GET");
+    }
+
+    std::future<Response> post(const std::string&, const std::map<std::string, std::string>&,
+                               const std::map<std::string, std::string>&, const std::vector<uint8_t>&) override {
+        throw std::logic_error("Unexpected POST");
+    }
+
+    std::future<Response> put(const std::string&, const std::map<std::string, std::string>&,
+                              const std::map<std::string, std::string>&, const std::vector<uint8_t>& body) override {
+        sizes.push_back(body.size());
+        const auto json = nlohmann::json::parse(body);
+        names.emplace_back();
+        for (auto key : {"exposures", "goals"}) {
+            for (const auto& event : json.at(key)) names.back().push_back(event.at("name"));
+        }
+        if (on_put) on_put();
+        Response response;
+        response.status_code = body.size() > 10 * mib ? 413 : 200;
+        if (!statuses.empty()) {
+            response.status_code = statuses.front();
+            statuses.pop_front();
+        }
+        std::promise<Response> promise;
+        promise.set_value(response);
+        return promise.get_future();
+    }
+};
+
+struct PublishFixture {
+    std::shared_ptr<Collector> http = std::make_shared<Collector>();
+    std::shared_ptr<Client> client = std::make_shared<Client>(ClientConfig{"https://test", "key", "app", "env"}, http);
+    Context context{ContextConfig{}, ContextData{}, nullptr, std::make_shared<DefaultContextPublisher>(client)};
+};
+
+}
+
+TEST_CASE_METHOD(PublishFixture, "A retained publish queue drains after authorization recovers", "[batches]") {
+    http->statuses = {401, 401};
+    context.set_unit("session", "123");
+    context.set_attribute("region", "東京");
+    const auto properties = nlohmann::json{{"value", std::string(1850000, '\n')}};
+    for (auto name : {"a", "b"}) {
+        context.track(name, properties);
+        REQUIRE_THROWS(context.publish());
+    }
+    context.track("c", properties);
+    REQUIRE(context.pending() == 3);
+    const auto event = context.publish();
+    REQUIRE(event.goals.size() == 3);
+    REQUIRE(http->names == std::vector<std::vector<std::string>>{{"a"}, {"a", "b"}, {"a", "b"}, {"c"}});
+    REQUIRE(context.pending() == 0);
+    for (auto bytes : http->sizes) REQUIRE(bytes <= 9 * mib);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Unit expansion and a failed suffix preserve only unconfirmed events", "[batches]") {
+    context.set_unit("session", "123");
+    context.set_unit("user", "456");
+    context.treatment("missing");
+    for (int i = 0; i < 4500; ++i) context.track(std::to_string(i));
+    http->statuses = {200, 401};
+    http->on_put = [&] {
+        if (http->sizes.size() == 1) context.track("during");
+    };
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->names.at(0).size() == 4500);
+    REQUIRE(http->names.at(0).front() == "missing");
+    REQUIRE(context.pending() == 2);
+    context.publish();
+    REQUIRE(http->names.back() == std::vector<std::string>{"4499", "during"});
+    REQUIRE(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "A single rejected goal does not block the rest", "[batches]") {
+    http->statuses = {413, 413, 200, 413, 200};
+    for (auto name : {"a", "b", "c"}) context.track(name);
+    REQUIRE_THROWS(context.finalize());
+    REQUIRE_FALSE(context.is_finalized());
+    REQUIRE(context.pending() == 1);
+    context.finalize();
+    REQUIRE(http->names == std::vector<std::vector<std::string>>{{"a", "b", "c"}, {"a", "b"}, {"a"}, {"b"}, {"c"}, {"b"}});
+}
+
+TEST_CASE_METHOD(PublishFixture, "Repeated remote single rejections stop the flush", "[batches]") {
+    http->statuses = {413, 413, 413, 413};
+    for (int i = 0; i < 4; ++i) context.track(std::to_string(i));
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->sizes.size() == 4);
+    REQUIRE(context.pending() == 4);
+    context.publish();
+    REQUIRE(http->names.back().size() == 4);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Oversized events stay pending while a large singleton fits", "[batches]") {
+    context.track("too-large", {{"value", std::string(10 * mib, 'x')}});
+    context.track("large", {{"value", std::string(9 * mib, 'x')}});
+    context.track("small");
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->names == std::vector<std::vector<std::string>>{{"large"}, {"small"}});
+    REQUIRE(http->sizes.front() > 9 * mib);
+    REQUIRE(http->sizes.front() <= 10 * mib);
+    REQUIRE(context.pending() == 1);
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->sizes.size() == 2);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Exact JSON boundaries include both event arrays and shared attributes", "[batches]") {
+    context.set_attribute("locale", "日本語");
+    context.treatment("missing");
+    context.track("g", {{"p", ""}});
+    auto sample = context.publish();
+    REQUIRE(sample.exposures.size() == 1);
+    const auto overhead = http->sizes.back();
+    sample.exposures.clear();
+    const auto single = nlohmann::json(sample).dump().size();
+    context.treatment("another");
+    context.track("g", {{"p", std::string(9 * mib - overhead, 'x')}});
+    context.track("g", {{"p", std::string(10 * mib - single, 'x')}});
+    context.track("g", {{"p", std::string(10 * mib - single + 1, 'x')}});
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(http->sizes == std::vector<size_t>{overhead, 9 * mib, 10 * mib});
+    REQUIRE(context.pending() == 1);
+}
+
+TEST_CASE_METHOD(PublishFixture, "A custom publisher keeps its single request contract", "[batches]") {
+    struct Custom : DefaultContextPublisher {
+        using DefaultContextPublisher::DefaultContextPublisher;
+        std::vector<size_t> counts;
+        std::future<void> publish(const PublishEvent& event) override {
+            counts.push_back(event.goals.size());
+            if (counts.size() == 1) throw std::runtime_error("HTTP error: 413");
+            return {};
+        }
+    };
+    auto custom = std::make_shared<Custom>(client);
+    Context ctx(ContextConfig{}, ContextData{}, nullptr, custom);
+    for (int i = 0; i < 9001; ++i) ctx.track("g");
+    REQUIRE_THROWS(ctx.publish());
+    REQUIRE(ctx.pending() == 9001);
+    ctx.publish();
+    REQUIRE(custom->counts == std::vector<size_t>{9001, 9001});
+}
