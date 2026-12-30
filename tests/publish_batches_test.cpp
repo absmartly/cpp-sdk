@@ -358,3 +358,39 @@ TEST_CASE_METHOD(PublishFixture, "A growing queue cannot starve a goal that reco
         }
     }
 }
+
+TEST_CASE_METHOD(PublishFixture, "Collector recovery drains both retry groups and the fresh tail", "[batches]") {
+    http->statuses = {413, 413, 413, 413};
+    context.track("old");
+    REQUIRE_THROWS(context.publish());
+    context.track("one");
+    context.track("two");
+    REQUIRE_THROWS(context.publish());
+    REQUIRE(context.pending() == 3);
+
+    http->names.clear();
+    context.track("tail");
+    context.publish();
+    REQUIRE(http->names == std::vector<std::vector<std::string>>{{"old"}, {"one", "two"}, {"tail"}});
+    REQUIRE(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Local oversize advances a retry past permanently rejected exposures", "[batches]") {
+    int delivered = 0;
+    int round = 0;
+    http->on_put = [&] {
+        const bool accept = round >= 5 && http->names.back() == std::vector<std::string>{"recoverable"};
+        if (accept) ++delivered;
+        http->statuses.push_back(accept ? 200 : 413);
+    };
+    context.track("oversized", {{"p", std::string(10 * mib, 'x')}});
+    context.track("recoverable");
+    REQUIRE_THROWS(context.publish());
+    context.treatment("first");
+    context.treatment("second");
+    for (round = 1; round <= 9; ++round) {
+        REQUIRE_THROWS(context.publish());
+    }
+    REQUIRE(delivered == 1);
+    REQUIRE(context.pending() == 3);
+}
