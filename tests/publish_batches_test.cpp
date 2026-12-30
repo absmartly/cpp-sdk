@@ -2,6 +2,7 @@
 #include <absmartly/default_context_publisher.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <algorithm>
 #include <deque>
 #include <functional>
 
@@ -394,4 +395,67 @@ TEST_CASE_METHOD(PublishFixture, "Local oversize advances a retry past permanent
     }
     REQUIRE(delivered == 1);
     REQUIRE(context.pending() == 3);
+}
+
+TEST_CASE_METHOD(PublishFixture, "A final successful fresh request preserves the older retry turn", "[batches][budget]") {
+    context.set_unit("session", "123");
+    http->statuses = {413};
+    context.track("old");
+    REQUIRE_THROWS(context.publish());
+    std::vector<std::string> accepted;
+    http->on_put = [&] {
+        const bool ok = http->sizes.back() <= 512 * 1024;
+        http->statuses.push_back(ok ? 200 : 413);
+        if (ok) accepted.insert(accepted.end(), http->names.back().begin(), http->names.back().end());
+    };
+    const auto properties = nlohmann::json{{"p", std::string(300 * 1024, 'x')}};
+    std::vector<std::string> expected;
+    for (int round = 0; round < 3; ++round) {
+        const auto start = http->names.size();
+        if (round == 1) expected.push_back("old");
+        for (int i = 0; i < 28; ++i) {
+            expected.push_back(std::to_string(round * 28 + i));
+            context.track(expected.back(), properties);
+        }
+        REQUIRE_THROWS(context.publish());
+        CHECK(http->names.size() - start <= 33);
+        if (round == 1) CHECK(http->names.at(start) == std::vector<std::string>{"old"});
+        CHECK(context.pending() + accepted.size() == 1 + (round + 1) * 28);
+    }
+    context.publish();
+    CHECK(accepted == expected);
+    CHECK(context.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "Batch rejections cannot starve a goal behind fresh exposures", "[batches][budget]") {
+    int deferred = 0;
+    SECTION("Only fresh traffic") {
+        context.track("goal");
+    }
+    SECTION("Both retry queues also have work") {
+        http->statuses = {413, 413, 413};
+        context.treatment("old exposure");
+        context.track("old goal");
+        REQUIRE_THROWS(context.publish());
+        deferred = 2;
+        context.track("goal");
+    }
+    std::vector<std::string> accepted;
+    http->on_put = [&] {
+        const auto& names = http->names.back();
+        http->statuses.push_back(names.size() == 1 ? 200 : 413);
+        if (names.size() == 1) accepted.push_back(names.front());
+    };
+    for (int round = 0; round < 3; ++round) {
+        const auto start = http->names.size();
+        for (int i = 0; i < 63; ++i) context.treatment(std::to_string(round * 63 + i));
+        REQUIRE_THROWS(context.publish());
+        CHECK(http->names.size() - start <= 33);
+        CHECK(context.pending() + accepted.size() == (round + 1) * 63 + 1 + deferred);
+    }
+    CHECK(std::count(accepted.begin(), accepted.end(), "goal") == 1);
+    if (deferred) {
+        CHECK(std::count(accepted.begin(), accepted.end(), "old exposure") == 1);
+        CHECK(std::count(accepted.begin(), accepted.end(), "old goal") == 1);
+    }
 }

@@ -11,7 +11,7 @@ namespace {
 constexpr size_t target_bytes = 9 * 1024 * 1024;
 constexpr size_t max_bytes = 10 * 1024 * 1024;
 constexpr size_t max_messages = 9000;
-constexpr size_t max_recovery_attempts = 32;
+constexpr size_t max_attempts_with_recovery = 33;
 
 template <class T>
 void retain_pending(std::vector<T>& events, std::vector<T>& confirmed, const std::vector<bool>& accepted, size_t offset) {
@@ -43,7 +43,7 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
     size_t batch_limit = limit;
     size_t rejected = 0;
     std::exception_ptr remote_failure;
-    size_t remaining = max_recovery_attempts;
+    size_t attempts = 0;
     auto send_range = [&](size_t start, size_t stop, bool retrying = false) {
         while (start < stop) {
             batch.exposures.clear();
@@ -76,10 +76,8 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
                 continue;
             }
 
-            if (remote_failure) {
-                if (!remaining) std::rethrow_exception(remote_failure);
-                --remaining;
-            }
+            if (remote_failure && attempts >= max_attempts_with_recovery) std::rethrow_exception(remote_failure);
+            ++attempts;
             if (start < exposures) {
                 batch.exposures.assign(event.exposures.begin() + start, event.exposures.begin() + std::min(exposures, end));
             }
@@ -93,6 +91,8 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
                 if (retrying) {
                     queue.count -= end - start;
                     if (queue.first < queue.end) queue.end -= end - start;
+                } else if (remote_failure) {
+                    deferred.fresh_goals_first = end <= exposures;
                 }
                 if (rejected) batch_limit = limit;
                 rejected = 0;
@@ -106,6 +106,7 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
                 defer();
                 if (++rejected >= 2) throw;
             }
+            if (retrying) deferred.retry_first = false;
             start = end;
         }
     };
@@ -144,7 +145,6 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
         } else {
             deferred.retry_first = exp.count + goals.count > 0;
             send_fresh();
-            deferred.retry_first = false;
             retry_deferred();
         }
         if (failure) std::rethrow_exception(failure);
