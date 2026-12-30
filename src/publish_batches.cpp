@@ -45,9 +45,6 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
     std::exception_ptr remote_failure;
     size_t remaining = max_recovery_attempts;
     auto send_range = [&](size_t start, size_t stop, bool retrying = false) {
-        if (retrying && start < stop) {
-            deferred.next = start < exposures ? start : deferred.exposures + (start - exposures);
-        }
         while (start < stop) {
             batch.exposures.clear();
             batch.goals.clear();
@@ -63,13 +60,13 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
                 ++end;
             }
 
-            auto& rejected_prefix = start < exposures ? deferred.exposures : deferred.goals;
+            auto& queue = start < exposures ? deferred.exposures : deferred.goals;
             auto defer = [&] {
-                if (retrying) {
-                    ++deferred.next;
-                } else {
-                    if (start < exposures && deferred.goals && deferred.next >= deferred.exposures) ++deferred.next;
-                    ++rejected_prefix;
+                if (!retrying) {
+                    ++queue.count;
+                    deferred.fresh_goals_first = start < exposures;
+                } else if (queue.first < queue.end) {
+                    ++queue.first;
                 }
             };
             if (bytes > max_bytes) {
@@ -93,7 +90,10 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
             try {
                 publisher.publish(batch).get();
                 std::fill(accepted.begin() + start, accepted.begin() + end, true);
-                if (retrying) rejected_prefix -= end - start;
+                if (retrying) {
+                    queue.count -= end - start;
+                    if (queue.first < queue.end) queue.end -= end - start;
+                }
                 if (rejected) batch_limit = limit;
                 rejected = 0;
             } catch (const PayloadTooLarge&) {
@@ -110,32 +110,39 @@ void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEv
         }
     };
 
+    if (deferred.exposures.first == deferred.exposures.end && deferred.goals.first == deferred.goals.end) {
+        deferred.exposures.restart();
+        deferred.goals.restart();
+    }
     const auto previous = deferred;
-    const auto cursor = previous.next < previous.exposures + previous.goals ? previous.next : 0;
-    const auto skip_exposures = std::min(cursor, previous.exposures);
-    const auto skip_goals = cursor - skip_exposures;
+    const auto& exp = previous.exposures;
+    const auto& goals = previous.goals;
     auto send_fresh = [&] {
-        if (previous.goals) {
-            send_range(previous.exposures, exposures);
-            send_range(exposures + previous.goals, total);
+        if (previous.fresh_goals_first) {
+            send_range(exposures + goals.count, total);
+            send_range(exp.count, exposures);
+        } else if (goals.count) {
+            send_range(exp.count, exposures);
+            send_range(exposures + goals.count, total);
         } else {
-            send_range(previous.exposures, total);
+            send_range(exp.count, total);
         }
     };
     auto retry_deferred = [&] {
-        send_range(skip_exposures, previous.exposures, true);
-        send_range(exposures + skip_goals, exposures + previous.goals, true);
-        send_range(0, skip_exposures, true);
-        send_range(exposures, exposures + skip_goals, true);
+        send_range(exp.first, exp.end, true);
+        send_range(exposures + goals.first, exposures + goals.end, true);
+        send_range(0, exp.first, true);
+        send_range(exposures, exposures + goals.first, true);
+        send_range(exp.end, exp.count, true);
+        send_range(exposures + goals.end, exposures + goals.count, true);
     };
-    deferred.next = cursor;
     deferred.retry_first = false;
     try {
         if (previous.retry_first) {
             retry_deferred();
             send_fresh();
         } else {
-            deferred.retry_first = previous.exposures + previous.goals > 0;
+            deferred.retry_first = exp.count + goals.count > 0;
             send_fresh();
             deferred.retry_first = false;
             retry_deferred();

@@ -288,7 +288,7 @@ TEST_CASE_METHOD(PublishFixture, "A recovered goal gets a turn past rejected exp
 }
 
 TEST_CASE_METHOD(PublishFixture, "Fresh rejections cannot consume every retry", "[batches]") {
-    http->statuses = {413, 413, 413, 200, 413, 413, 413, 413, 200, 413, 413, 413, 413, 413, 200, 413, 413};
+    http->statuses = {413, 413, 413, 200, 413, 413, 200, 413, 413, 413, 413, 413, 413, 200, 413, 413};
     context.track("recovered");
     REQUIRE_THROWS(context.publish());
     for (auto name : {"fresh1", "fresh2", "fresh3"}) {
@@ -298,8 +298,8 @@ TEST_CASE_METHOD(PublishFixture, "Fresh rejections cannot consume every retry", 
         REQUIRE_THROWS(context.publish());
     }
     REQUIRE(http->names.at(3) == std::vector<std::string>{"fresh1"});
-    REQUIRE(http->names.at(8) == std::vector<std::string>{"recovered"});
-    REQUIRE(http->names.at(14) == std::vector<std::string>{"fresh2"});
+    REQUIRE(http->names.at(6) == std::vector<std::string>{"recovered"});
+    REQUIRE(http->names.at(13) == std::vector<std::string>{"fresh2"});
     REQUIRE(context.pending() == 7);
 }
 
@@ -326,4 +326,35 @@ TEST_CASE_METHOD(PublishFixture, "A forwarding override keeps its single request
     REQUIRE(http->names.front().size() == 9001);
     REQUIRE(custom->handled == 9001);
     REQUIRE(ctx.pending() == 0);
+}
+
+TEST_CASE_METHOD(PublishFixture, "A growing queue cannot starve a goal that recovers later", "[batches]") {
+    for (bool exposures : {false, true}) {
+        for (int delay : {0, 1, 2, 3}) {
+            INFO("delay = " << delay << ", exposures = " << exposures);
+            auto ctx = make_context();
+            int round = 0;
+            int delivered = 0;
+            http->on_put = [&] {
+                const bool recovered = round > delay && http->names.back() == std::vector<std::string>{"old"};
+                if (recovered) ++delivered;
+                http->statuses.push_back(recovered ? 200 : 413);
+            };
+            ctx->track("old");
+            if (delay) {
+                REQUIRE_THROWS(ctx->publish());
+            }
+            for (round = 1; round <= 10; ++round) {
+                for (int i = 0; i < 2; ++i) {
+                    const auto name = "bad" + std::to_string(2 * round + i);
+                    if (exposures) ctx->treatment(name);
+                    else ctx->track(name);
+                }
+                REQUIRE_THROWS(ctx->publish());
+            }
+            CHECK(ctx->pending() == 20);
+            CHECK(delivered == 1);
+            http->on_put = {};
+        }
+    }
 }

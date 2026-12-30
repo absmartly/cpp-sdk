@@ -26,11 +26,21 @@ struct SwitchbackIndex;
 struct SwitchbackSlot;
 struct SwitchbackState;
 struct ContextTestAccess;
+struct RetryWindow {
+    size_t count = 0;
+    size_t first = 0;
+    size_t end = 0;
+
+    void restart() {
+        first = 0;
+        end = count;
+    }
+};
 struct DeferredPublish {
-    size_t exposures = 0;
-    size_t goals = 0;
-    size_t next = 0;
+    RetryWindow exposures;
+    RetryWindow goals;
     bool retry_first = false;
+    bool fresh_goals_first = false;
 };
 }
 

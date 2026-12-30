@@ -657,7 +657,7 @@ Sometimes it is necessary to ensure all events have been published to the A/B Sm
 absmartly::PublishEvent event = context.publish();
 ```
 
-The publisher installed by `SDK` sends sequential requests targeting 9 MiB of UTF-8 JSON and 9,000 messages after unit expansion. A single event can use up to 10 MiB including shared attributes. HTTP 413 triggers smaller requests. A rejected event stays pending while other events can proceed. After the first HTTP 413, the publisher makes up to 32 more batch attempts. Two consecutive single-event HTTP 413 responses stop it sooner. Retries resume where the last attempt stopped. New events normally go first. If they interrupt an older retry, the next publish starts with the older events.
+The publisher installed by `SDK` sends sequential requests targeting 9 MiB of UTF-8 JSON and 9,000 messages after unit expansion. A single event can use up to 10 MiB including shared attributes. HTTP 413 triggers smaller requests. A rejected event stays pending while other events can proceed. After the first HTTP 413, the publisher makes up to 32 more batch attempts. Two consecutive single-event HTTP 413 responses stop it sooner. Each retry round covers a fixed set of rejected events, so new rejections cannot keep pushing older events back. New events normally go first. If they interrupt an older retry, the next publish starts with the older events.
 
 On partial success, the logger receives a `publish` event for the confirmed events. On failure, `publish()` emits an `error` event and rethrows. A later `publish()` or `finalize()` retries only unconfirmed events. A failed `finalize()` leaves the context open. Publishers supplied by the caller still receive all pending events in one call.
 
