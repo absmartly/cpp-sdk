@@ -1,4 +1,5 @@
 #include "absmartly/context.h"
+#include "publish_batches.h"
 #include "absmartly/errors.h"
 #include "clock.h"
 #include "switchback_state.h"
@@ -567,24 +568,25 @@ PublishEvent Context::flush() {
         event.attributes = attrs_;
     }
 
-    const int published = pending_;
     pending_ = 0;
 
     if (event_publisher_) {
-        // A failed publish must not lose events: put them back at the front of
-        // the queues (ahead of any event a re-entrant handler queued) and
-        // restore the pending count, so a later publish() or finalize()
-        // retries them. The error is then rethrown to the caller.
+        PublishEvent confirmed;
+        auto deferred = std::exchange(deferred_publish_, {});
         auto requeue = [&]() {
+            deferred_publish_ = deferred;
+            pending_ += static_cast<int>(event.exposures.size() + event.goals.size());
             prepend_all(exposures_, event.exposures);
             prepend_all(goals_, event.goals);
-            pending_ += published;
+            if (!confirmed.exposures.empty() || !confirmed.goals.empty()) emit_event("publish", confirmed);
         };
 
         try {
-            std::future<void> publish_future = event_publisher_->publish(event);
-            if (publish_future.valid()) {
-                publish_future.get();
+            if (event_publisher_->batch_pending_) {
+                internal::publish_batches(*event_publisher_, event, confirmed, deferred);
+            } else {
+                auto future = event_publisher_->publish(event);
+                if (future.valid()) future.get();
             }
         } catch (const std::exception& e) {
             requeue();

@@ -26,6 +26,22 @@ struct SwitchbackIndex;
 struct SwitchbackSlot;
 struct SwitchbackState;
 struct ContextTestAccess;
+struct RetryWindow {
+    size_t count = 0;
+    size_t first = 0;
+    size_t end = 0;
+
+    void restart() {
+        first = 0;
+        end = count;
+    }
+};
+struct DeferredPublish {
+    RetryWindow exposures;
+    RetryWindow goals;
+    bool retry_first = false;
+    bool fresh_goals_first = false;
+};
 }
 
 // A unit's arm in one holdout, cached per (holdout id, unit type) while the
@@ -304,6 +320,7 @@ private:
     mutable unsigned long long switchback_lookups_ = 0;
     // treatment() and variable_value() calls in progress, re-entrant ones included.
     int call_depth_ = 0;
+    internal::DeferredPublish deferred_publish_;
 
 };
 
