@@ -26,6 +26,12 @@ struct SwitchbackIndex;
 struct SwitchbackSlot;
 struct SwitchbackState;
 struct ContextTestAccess;
+struct DeferredPublish {
+    size_t exposures = 0;
+    size_t goals = 0;
+    size_t next = 0;
+    bool retry_first = false;
+};
 }
 
 // A unit's arm in one holdout, cached per (holdout id, unit type) while the
@@ -304,7 +310,7 @@ private:
     mutable unsigned long long switchback_lookups_ = 0;
     // treatment() and variable_value() calls in progress, re-entrant ones included.
     int call_depth_ = 0;
-    std::pair<size_t, size_t> deferred_publish_;
+    internal::DeferredPublish deferred_publish_;
 
 };
 

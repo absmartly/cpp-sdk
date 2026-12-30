@@ -26,6 +26,7 @@ SDK::SDK(SDKConfig config)
 
         if (!context_event_publisher_) {
             context_event_publisher_ = std::make_shared<DefaultContextPublisher>(client_);
+            context_event_publisher_->batch_pending_ = true;
         }
     }
 }

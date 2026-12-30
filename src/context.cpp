@@ -582,7 +582,12 @@ PublishEvent Context::flush() {
         };
 
         try {
-            internal::publish_pending(*event_publisher_, event, confirmed, deferred);
+            if (event_publisher_->batch_pending_) {
+                internal::publish_batches(*event_publisher_, event, confirmed, deferred);
+            } else {
+                auto future = event_publisher_->publish(event);
+                if (future.valid()) future.get();
+            }
         } catch (const std::exception& e) {
             requeue();
             emit_event("error", {{"message", e.what()}});

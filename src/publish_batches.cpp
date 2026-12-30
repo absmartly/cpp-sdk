@@ -1,4 +1,5 @@
 #include "publish_batches.h"
+#include "absmartly/context.h"
 
 #include <algorithm>
 #include <exception>
@@ -28,8 +29,8 @@ void retain_pending(std::vector<T>& events, std::vector<T>& confirmed, const std
 
 }
 
-void publish_batches(Client& client, PublishEvent& event, PublishEvent& confirmed,
-                     std::pair<size_t, size_t>& deferred) {
+void publish_batches(ContextPublisher& publisher, PublishEvent& event, PublishEvent& confirmed,
+                     DeferredPublish& deferred) {
     const size_t exposures = event.exposures.size();
     const size_t total = exposures + event.goals.size();
     const size_t limit = std::max<size_t>(1, max_messages / std::max<size_t>(1, event.units.size()));
@@ -44,6 +45,9 @@ void publish_batches(Client& client, PublishEvent& event, PublishEvent& confirme
     std::exception_ptr remote_failure;
     size_t remaining = max_recovery_attempts;
     auto send_range = [&](size_t start, size_t stop, bool retrying = false) {
+        if (retrying && start < stop) {
+            deferred.next = start < exposures ? start : deferred.exposures + (start - exposures);
+        }
         while (start < stop) {
             batch.exposures.clear();
             batch.goals.clear();
@@ -59,9 +63,17 @@ void publish_batches(Client& client, PublishEvent& event, PublishEvent& confirme
                 ++end;
             }
 
-            auto& rejected_prefix = start < exposures ? deferred.first : deferred.second;
+            auto& rejected_prefix = start < exposures ? deferred.exposures : deferred.goals;
+            auto defer = [&] {
+                if (retrying) {
+                    ++deferred.next;
+                } else {
+                    if (start < exposures && deferred.goals && deferred.next >= deferred.exposures) ++deferred.next;
+                    ++rejected_prefix;
+                }
+            };
             if (bytes > max_bytes) {
-                if (!retrying) ++rejected_prefix;
+                defer();
                 failure = std::make_exception_ptr(PayloadTooLarge("Publish event exceeds the collector size limit"));
                 start = end;
                 continue;
@@ -79,7 +91,7 @@ void publish_batches(Client& client, PublishEvent& event, PublishEvent& confirme
                                    event.goals.begin() + (end - exposures));
             }
             try {
-                client.publish(batch).get();
+                publisher.publish(batch).get();
                 std::fill(accepted.begin() + start, accepted.begin() + end, true);
                 if (retrying) rejected_prefix -= end - start;
                 if (rejected) batch_limit = limit;
@@ -91,23 +103,43 @@ void publish_batches(Client& client, PublishEvent& event, PublishEvent& confirme
                     continue;
                 }
                 failure = remote_failure;
-                if (!retrying) ++rejected_prefix;
+                defer();
                 if (++rejected >= 2) throw;
             }
             start = end;
         }
     };
 
-    const auto [previous_exposures, previous_goals] = deferred;
-    try {
-        if (previous_goals) {
-            send_range(previous_exposures, exposures);
-            send_range(exposures + previous_goals, total);
+    const auto previous = deferred;
+    const auto cursor = previous.next < previous.exposures + previous.goals ? previous.next : 0;
+    const auto skip_exposures = std::min(cursor, previous.exposures);
+    const auto skip_goals = cursor - skip_exposures;
+    auto send_fresh = [&] {
+        if (previous.goals) {
+            send_range(previous.exposures, exposures);
+            send_range(exposures + previous.goals, total);
         } else {
-            send_range(previous_exposures, total);
+            send_range(previous.exposures, total);
         }
-        send_range(0, previous_exposures, true);
-        send_range(exposures, exposures + previous_goals, true);
+    };
+    auto retry_deferred = [&] {
+        send_range(skip_exposures, previous.exposures, true);
+        send_range(exposures + skip_goals, exposures + previous.goals, true);
+        send_range(0, skip_exposures, true);
+        send_range(exposures, exposures + skip_goals, true);
+    };
+    deferred.next = cursor;
+    deferred.retry_first = false;
+    try {
+        if (previous.retry_first) {
+            retry_deferred();
+            send_fresh();
+        } else {
+            deferred.retry_first = previous.exposures + previous.goals > 0;
+            send_fresh();
+            deferred.retry_first = false;
+            retry_deferred();
+        }
         if (failure) std::rethrow_exception(failure);
     } catch (...) {
         confirmed.hashed = batch.hashed;
